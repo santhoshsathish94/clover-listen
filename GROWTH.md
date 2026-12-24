@@ -210,3 +210,15 @@
 - **Verified live across Node A & Node B (`--memory-db` ON):**
   - **Real multi-word Tamil (`File:திருப்பல்லாண்டு தமிழ்.ogg`, `8.0 s`):** `H1=270.7 Hz`, `H2=ok lang=ta (73.6%) nsp=0.54` (`639.1 ms`, real Tamil Unicode transcript!), `H3='Angry (60%)'` (honest English `IEMOCAP` chanting caveat!).
   - **`agent_bridge.py` (`8` opaque blind clips, `4` concurrent slots, `20.20 s` wall):** **`schema_ok=8/8`**, **`prefix_hit=7/8`**, **`slots 2-2-2-2`**, Node A **`jobs_done=9, jobs_error=0`**, `0` FP, `0` wrong species.
+
+## Cycle 15: Calm Above-the-Fold UI & Autonomous `Qwen4` Worktree Build-and-Test Proof (2026-12-24)
+- **Calm UI & DPR spectrogram (`12c0cfe`, `role/engineer` → `clover-reviewer` `APPROVE` → desktop + mobile verified):**
+  - Tightened `index.html` so Headline Answer + `Start Listening` + single-row scrollable `TRY A REAL SAMPLE` strip + `<audio>` player fit **above the fold on both `390×844` mobile and `1280×800` desktop**, with diagnostics (`SER`, `Local DSP` sparkline, `AudioSet` bars/chips) collapsed inside `<details id="breakdownBox">`.
+  - Split `.hero.has-media` from `.hero.found` (fixed `Babies` playful hiding text) and normalized duplicate `%` in `Babies` cry label.
+  - Replaced `60 fps` `getImageData`/`putImageData` with persistent offscreen `_specOff` + `drawImage` shift (`devicePixelRatio <= 3`).
+  - Live verified: `0` `"0B"` text, `0` console errors, `0` HTTP 4xx/5xx, `0` horizontal overflow on `390×844`.
+- **Autonomous `Qwen4-35B-HG4` Worktree Agent (`clover_agent_runner.py` on Node B, `$0` marginal frontier tokens):**
+  - Reused existing `clover_agent_runner.py` + `hot_memory_graph.py` + `clover_todo_store.py` + `clover_db.py` (`tests/**` SHA-256 tamper guard, POSIX process-group `run_cmd`, isolated `git worktree` `/root/clover-wt/qwen_n1`).
+  - **First `N = 1` bugs caught & tuned:** `SOFT_COMPACT_TOKENS=4600` caused 3 premature compactions (fixed → `6600`); `max_tokens_per_turn=640/1400` truncated `write_file` (fixed → `2048` + recovery prompt instructing small `edit_file` patches).
+  - **Verified `N = 1` run (`qwen_n1_stack_json_v4`, `51.85 s`, `10` turns, `2,084` gen tokens, `peak_delta_tokens=7`, `tamper_events=[]`, `todos_all_done=True`):** `Qwen4` autonomously read `stack_status.py`, made 2 clean `edit_file` patches adding `argparse --json`, ran `py_compile` (`COMPILE_OK`), tested `--json` (`JSON_OK 1`), verified default text output unchanged, marked its todo `done`, and produced a clean mergeable diff (1 minor unused `import sys`).
+  - Also verified `opencode.exe` + `clover-team.cmd` work locally (`-ExecutionPolicy Bypass`) alongside `clover_agent_runner.py`.
