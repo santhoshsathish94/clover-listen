@@ -35,3 +35,24 @@
   - `Jazz Music` (non-animal!) → **`Humpback Whale`** (`Song / Territory`) — tonal brass passes 0B gate and has no `"not an animal"` class.
 - **No GPS prior:** Without a location filter, European/US bird names leak into urban Indian audio.
 - **Security note (pending review):** `listen.cloverframework.com` is currently open without passcode/Access auth; `clover-reviewer` should also audit `/api/test_random_web` and `/api/test_upload`.
+
+## Cycle 2: `N = 1` Probe — Built-in `BEATs` AudioSet-527 Head for Human Imitation & Non-Animals (2026-12-24)
+
+### What Was Attempted
+- Loaded `beats.*` directly from `esp/model.safetensors` (`predictor.weight`: `[527, 768]`, `std=0.0848`) with official AudioSet `class_labels_indices.csv` (`527` labels) on CPU without interrupting the live GPU server.
+- Ran `beats.extract_features(wav_t, padding_mask=pm)` across `11` real clips (`House Crow`, `Asian Koel`, `Domestic Cat`, `Green Treefrog`, `Lazuli Bunting`, `Gray Wolf`, `American Robin`, `Jazz Music`, `Stream / Water`, `Wind Gust`, `Battle Sounds`).
+
+### What Worked
+- Verified `predictor` weights exist and `extract_features` pools `logits.mean(dim=1)` + `torch.sigmoid(logits)` cleanly (no crash once called without double-applying `predictor`).
+- Verified `NatureLM`'s `BEATs` shares layer-0 `relative_attention_bias` across layers (`missing=11` is normal for `strict=False` loading).
+
+### What Did Not Work
+- **Built-in `beats.predictor` is NOT usable as an AudioSet-527 tagger** (uncalibrated/mismatched label head):
+  - `House Crow` → `Pop music:0.81, Cacophony:0.79`
+  - `Asian Koel` → `Cash register:0.89, Trombone:0.88`
+  - `Domestic Cat` → `Pulleys:0.59, Clarinet:0.58`
+  - `Green Treefrog` → `Electric piano:0.78, Crack:0.71`
+  - `Lazuli Bunting` → `Scratching:0.91, Howl:0.88`
+  - `Wind Gust` → `Typewriter:0.88, Liquid:0.84`
+  - `Stream / Water` → `Bicycle:0.66, Musical instrument:0.65`
+- **Next clean option to detect human animal imitations & reject music/sirens:** Place a calibrated standalone tagger (`MIT/ast-finetuned-audioset-10-10-0.4593`, ~`346 MB`, or official AudioSet-calibrated `BEATs` checkpoint) *before* `NatureLM-audio` — detects `Speech / Human voice / Whistling / Meow / Bark / Music / Wind / Siren` cleanly before running species ID.

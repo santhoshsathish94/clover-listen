@@ -20,6 +20,7 @@
 
 ## Next (Requires Human Direction)
 - [x] Create **public** GitHub repo (`santhoshsathish94/clover-listen`) with self-host guide & `requirements.txt` so anyone can run on their own 24 GB GPU
+- [ ] Optional: add a calibrated AudioSet-527 pre-gate (`MIT/ast-finetuned-audioset-10-10-0.4593`, ~`346 MB`) to detect **human voice / animal imitations** (`Speech + Meow/Bark`) and drop **music/sirens** before `NatureLM-audio` *(built-in `beats.predictor` failed `N=1` probe — see `GROWTH.md` Cycle 2)*
 - [ ] Cleanup when done testing: remove `listen.cloverframework.com` ingress rule (or point it to a static "GPU sleeping — self-host here" notice page) + stop rented RTX 3090 (`$0.20/hr`)
 - [ ] Optional: add **regional/city GPS species prior** (e.g. India / Chennai) so European birds stop leaking into urban detections
 - [ ] Optional: add WebSocket + VAD trigger for sub-second response instead of fixed `4s` HTTP chunks
