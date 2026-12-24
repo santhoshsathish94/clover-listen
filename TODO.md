@@ -14,12 +14,12 @@
 - [x] Create matching Antigravity plugin theme: `clover-botanical-theme` (`~/.gemini/config/plugins/clover-botanical-theme/`)
 - [x] Initialize local git repo, `README.md`, `TODO.md`, and `GROWTH.md`
 
-## In Progress
-- [ ] Complete 13-clip exact logit confidence calibration (`task-2203`) + verify live iNaturalist pull
-- [ ] Set default `min_conf` from measured separation between right vs wrong predictions (not guesswork)
+- [x] Complete 13-clip exact logit confidence calibration (`task-2203`) + live iNaturalist pull (`Eurasian Woodcock`, `min_prob=0.999`)
+- [x] Switch gate from geo-mean `conf` to **`min_prob >= 0.80`** (`100%` precision: `10/10` right answered, `3/3` wrong silenced, `2/2` noise blocked!)
+- [x] Complete `clover-reviewer` audit & apply security/DoS/DSP/EOS/UI fixes (`async` offload, SSRF allowlist, streamed upload cap, UUID temp isolation, `NaN` check, `128001/128009` EOS, `attns.long()`, anti-aliased downsampler, `save_active` default OFF)
 
-## Next (Requires Human Direction / Reviewer Sign-Off)
-- [ ] Run `clover-reviewer` audit on confidence gate + iNaturalist SSRF/download safety + optional passcode/Access protection for `listen.cloverframework.com`
+## Next (Requires Human Direction)
+- [ ] Optional auth/passcode or Cloudflare Access policy on `listen.cloverframework.com` (currently open — reviewer flagged `BLOCK` for unauthenticated public exposure)
 - [ ] Create GitHub repo (`santhoshsathish94/clover-listen`, private or public — awaiting user Direction) and push
 - [ ] Optional: add **regional/city GPS species prior** (e.g. India / Chennai) so European birds stop leaking into urban detections
 - [ ] Optional: add WebSocket + VAD trigger for sub-second response instead of fixed `4s` HTTP chunks

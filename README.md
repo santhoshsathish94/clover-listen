@@ -9,12 +9,12 @@ Real-time bioacoustics listener powered by **`EarthSpeciesProject/NatureLM-audio
 - **Not word-for-word translation:** Identifies species, call type, and short behavioral captions — not animal grammar.
 
 ## Verified Architecture
-1. **0B Wind & Noise Gate (CPU, `0 ms` GPU):** Adaptive ambient noise floor (`SNR >= +6 dB`), spectral flatness/tonality (`>= 94%`), and narrowband peak dominance (`>= 1,500×`). Measured `75×` separation between low-passed wind gusts (`667×`) and real animal calls (`42,657–19,748,826×`).
+1. **0B Wind & Noise Gate (CPU, `0 ms` GPU):** Adaptive ambient noise floor (`SNR >= +6 dB`), spectral flatness/tonality (`>= 94%`), and narrowband peak dominance (`>= 1,500×`). Measured **`64.0×`** separation between low-passed wind gusts (`666.8×`) and the weakest tested real call (`42,657×`; range `42,657–19,748,826×`).
 2. **Inference (RTX 3090, `16.6 GB / 24 GB` VRAM):**
    - `unsloth/Meta-Llama-3.1-8B-Instruct` (ungated local weights in `/dev/shm`) + `EarthSpeciesProject/NatureLM-audio` safetensors (`558` keys incl. `BEATs` + `Q-Former` + `LoRA`).
    - Exact `mean_resizing=False` patch skips slow `4096×4096` CPU covariance computation during startup.
-   - `AudioEncodingCache` reuses encoded audio features across species, call-type, and caption prompts (`~1.5–1.7 s` total per call).
-3. **Token-Probability Confidence Gate:** Computes geometric-mean softmax token probability directly from `Llama-3.1-8B` logits (`return_dict_in_generate=True, output_scores=True`); stays silent instead of guessing below `min_conf`.
+   - Multi-prompt calls run sequentially inside `_model_lock` (`~1.5–1.7 s` total per call).
+3. **Weakest-Token Confidence Gate (`min_prob >= 0.80`):** Computes weakest-token softmax probability directly from `Llama-3.1-8B` logits (using Llama-3.1 EOS IDs `128001` / `128009`, `attns.long()`, excluding trailing `"."`). Calibrated on 14 real recordings: **every correct ID scored `0.910–0.999`**; **every wrong guess scored `0.121–0.471`** (stays silent instead of hallucinating!). *Note: token scores are uncalibrated — not a guarantee against high-confidence OOD sounds.*
 4. **UI (`index.html`):** Sunlit botanical light theme matching `cloverframework.com` (`#faf8f2`, `#132018`, `#1b5e46`, golden 5-petal clover SVG).
 
 ## Files

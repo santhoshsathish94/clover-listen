@@ -263,7 +263,7 @@
         </svg>
         <div>
           <h1>Clover Wildlife Listener</h1>
-          <p>Live bioacoustics · 1.3M+ real sounds to test honestly</p>
+          <p>Live bioacoustics · verified sounds + confidence gate</p>
         </div>
       </div>
       <div class="pill">
@@ -371,15 +371,15 @@
             <input id="minSnr" type="range" min="3" max="18" step="1" value="6" />
           </div>
           <div class="field">
-            <div class="field-row"><span>Minimum confidence (stay silent below)</span><b id="confGateVal">70%</b></div>
-            <input id="minConf" type="range" min="30" max="95" step="5" value="70" />
+            <div class="field-row"><span>Min weakest-token score (stay silent below)</span><b id="confGateVal">80%</b></div>
+            <input id="minConf" type="range" min="30" max="95" step="5" value="80" />
           </div>
           <div class="field">
             <div class="field-row"><span>Wind rejection (min peak ratio)</span><b id="pkGateVal">1500×</b></div>
             <input id="minPk" type="range" min="300" max="10000" step="100" value="1500" />
           </div>
-          <label class="check"><input id="hpFilter" type="checkbox" checked /> Cut low wind rumble (&lt; 600 Hz — uncheck for frogs/owls)</label>
-          <label class="check"><input id="saveActive" type="checkbox" checked /> Auto-save real calls to dataset (.wav)</label>
+          <label class="check"><input id="hpFilter" type="checkbox" /> Cut low wind rumble (&lt; 400 Hz — leave OFF for frogs/owls)</label>
+          <label class="check"><input id="saveActive" type="checkbox" /> Auto-save detected calls to server ZIP (off by default)</label>
           <label class="check"><input id="forceAll" type="checkbox" /> Bypass wind filter (debug mode)</label>
           <div class="field-row">
             <button id="btnReset" class="mini-btn" type="button">Recalibrate wind floor</button>
@@ -389,7 +389,7 @@
       </details>
 
       <div class="note">
-        <b>Honest note on city noise:</b> NatureLM-audio has <b>no GPS/city filter</b> and <b>no &ldquo;I'm unsure&rdquo; button</b> — so unfamiliar tones (or music/wolf howls!) can get forced into bird names like <i>Common Chiffchaff</i>. Switch to <b>Random Test Lab</b> to test ANY real animal recording from iNaturalist (1.3M+ sounds).
+        <b>Honest note on city noise:</b> NatureLM-audio has <b>no GPS/city filter</b>. Raising the weakest-token score gate (default <b>80%</b>) silences uncertain guesses like <i>Gray Wolf → Common Chiffchaff (12%)</i> and <i>Jazz → Humpback Whale (34%)</i>. Token scores are uncalibrated — test live in <b>Random Test Lab</b>!
       </div>
     </div>
 
@@ -398,7 +398,7 @@
       <div class="card">
         <div class="feed-head" style="margin-bottom:8px;">
           <h2>Live Internet Random Test</h2>
-          <span style="font-size:11px; color:var(--accent); font-weight:700;">1.3M+ iNaturalist sounds</span>
+          <span style="font-size:11px; color:var(--accent); font-weight:700;">iNaturalist live sampler</span>
         </div>
         <div class="chips" id="taxonChips">
           <button class="chip active" type="button" data-taxon="any">Any Wildlife</button>
@@ -418,10 +418,11 @@
         </div>
       </div>
 
-      <div class="score-grid">
+      <div class="score-grid" style="grid-template-columns: repeat(4, 1fr);">
         <div class="score-box"><b id="scTotal">0</b><span>Tested</span></div>
         <div class="score-box"><b id="scOk" style="color:var(--accent);">0</b><span>Right / Blocked</span></div>
-        <div class="score-box"><b id="scBad" style="color:var(--danger);">0</b><span>Missed / Wrong</span></div>
+        <div class="score-box"><b id="scUnsure" style="color:var(--warn);">0</b><span>Unsure</span></div>
+        <div class="score-box"><b id="scBad" style="color:var(--danger);">0</b><span>Wrong</span></div>
       </div>
 
       <div id="testResult" class="card hidden">
@@ -487,17 +488,21 @@
       document.getElementById('heroSub').textContent = sub;
       document.getElementById('heroCap').style.display = 'none';
     }
+    function safeHttps(u) {
+      return (typeof u === 'string' && u.startsWith('https://')) ? u : '';
+    }
     function setHeroAnimal(d) {
       const h = document.getElementById('hero');
       h.className = 'hero found';
-      const pct = d.confidence && d.confidence.conf ? ` · ${Math.round(d.confidence.conf * 100)}% sure` : '';
+      const pct = d.confidence && d.confidence.min_prob ? ` · score ${Math.round(d.confidence.min_prob * 100)}%` : '';
       document.getElementById('heroTag').textContent = `${d.caller}${pct} · ${d.ts}${d.saved_file ? ' · Saved' : ''}`;
       const img = document.getElementById('heroImg');
-      if (d.wiki && d.wiki.image) { img.src = d.wiki.image; img.style.display = 'block'; } else { img.style.display = 'none'; }
+      if (d.wiki && safeHttps(d.wiki.image)) { img.src = d.wiki.image; img.style.display = 'block'; } else { img.style.display = 'none'; }
       document.getElementById('heroSpecies').textContent = d.species || d.caption;
       const w = d.wiki || {};
-      document.getElementById('heroWiki').innerHTML = (w.summary || w.url)
-        ? `${esc(w.summary)}${w.url ? ` · <a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}` : '';
+      const wUrl = safeHttps(w.url);
+      document.getElementById('heroWiki').innerHTML = (w.summary || wUrl)
+        ? `${esc(w.summary)}${wUrl ? ` · <a href="${esc(wUrl)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : ''}` : '';
       const ctEl = document.getElementById('heroCallType');
       if (d.call_type_label) { ctEl.className = ctClass(d.call_type_key); ctEl.textContent = d.call_type_label; ctEl.style.display = 'inline-block'; }
       else { ctEl.style.display = 'none'; }
@@ -510,10 +515,16 @@
       for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
       return btoa(s);
     }
+    // Anti-aliased box-average downsampler to 16 kHz (reduces >8 kHz folding on 48 kHz mics)
     function downsample16k(buf, inSr) {
       if (inSr === 16000) return buf;
-      const ratio = inSr / 16000, outLen = Math.round(buf.length / ratio), out = new Float32Array(outLen);
-      for (let i = 0; i < outLen; i++) out[i] = buf[Math.min(buf.length - 1, Math.floor(i * ratio))];
+      const ratio = inSr / 16000, outLen = Math.floor(buf.length / ratio), out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const start = Math.floor(i * ratio), end = Math.min(buf.length, Math.floor((i + 1) * ratio));
+        let sum = 0, cnt = 0;
+        for (let j = start; j < end; j++) { sum += buf[j]; cnt++; }
+        out[i] = cnt ? sum / cnt : buf[start];
+      }
       return out;
     }
 
@@ -632,7 +643,7 @@
       if (audioCtx.state === 'suspended') await audioCtx.resume();
       const src = audioCtx.createMediaStreamSource(stream);
       hpNode = audioCtx.createBiquadFilter(); hpNode.type = 'highpass';
-      hpNode.frequency.value = document.getElementById('hpFilter').checked ? 600 : 20;
+      hpNode.frequency.value = document.getElementById('hpFilter').checked ? 400 : 20;
       gainNode = audioCtx.createGain(); gainNode.gain.value = Number(document.getElementById('gain').value);
       analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
       workNode = audioCtx.createScriptProcessor(4096, 1, 1);
@@ -680,7 +691,7 @@
     document.getElementById('minSnr').addEventListener('input', e => document.getElementById('snrGateVal').textContent = `+${e.target.value} dB`);
     document.getElementById('minPk').addEventListener('input', e => document.getElementById('pkGateVal').textContent = `${e.target.value}×`);
     document.getElementById('minConf').addEventListener('input', e => document.getElementById('confGateVal').textContent = `${e.target.value}%`);
-    document.getElementById('hpFilter').addEventListener('change', e => { if (hpNode) hpNode.frequency.value = e.target.checked ? 600 : 20; });
+    document.getElementById('hpFilter').addEventListener('change', e => { if (hpNode) hpNode.frequency.value = e.target.checked ? 400 : 20; });
     document.getElementById('btnReset').addEventListener('click', async () => {
       await fetch('/reset_callers', { method: 'POST' });
       setHero('', 'Recalibrated', 'Wind floor reset', 'Next chunk will re-measure your ambient noise level.');
@@ -692,7 +703,7 @@
     }).catch(() => setStatus('Offline', 'err'));
 
     // --- TEST LAB (1.3M+ Live iNaturalist + Upload + 13-Clip Quick Suite) ---
-    let testSamples = [], selectedTaxon = 'any', scTotal = 0, scOk = 0, scBad = 0;
+    let testSamples = [], selectedTaxon = 'any', scTotal = 0, scOk = 0, scUnsure = 0, scBad = 0;
 
     function switchTab(which) {
       const isLive = which === 'live';
@@ -747,9 +758,11 @@
       if (d.verdict !== 'detected' && d.verdict !== 'blocked') {
         scTotal++;
         if (d.verdict === 'correct' || d.verdict === 'blocked_correctly' || d.verdict === 'abstained_noise') scOk++;
-        else if (d.verdict !== 'abstained_unsure') scBad++;
+        else if (d.verdict === 'abstained_unsure') scUnsure++;
+        else scBad++;
         document.getElementById('scTotal').textContent = scTotal;
         document.getElementById('scOk').textContent = scOk;
+        document.getElementById('scUnsure').textContent = scUnsure;
         document.getElementById('scBad').textContent = scBad;
       }
       document.getElementById('testResult').classList.remove('hidden');
@@ -761,15 +774,16 @@
       if (autoplay) aud.play().catch(() => {});
 
       const tImg = document.getElementById('trTruthImg');
-      if (d.item.truth_photo) { tImg.src = d.item.truth_photo; tImg.style.display = 'block'; } else { tImg.style.display = 'none'; }
+      if (safeHttps(d.item.truth_photo)) { tImg.src = d.item.truth_photo; tImg.style.display = 'block'; } else { tImg.style.display = 'none'; }
       document.getElementById('trTruth').textContent = d.item.label || 'Unknown (Uploaded file)';
-      document.getElementById('trSource').innerHTML = d.item.obs_url
-        ? `${esc(d.item.source)} · <a href="${esc(d.item.obs_url)}" target="_blank" style="color:var(--accent); text-decoration:none; font-weight:600;">Open ↗</a>`
+      const oUrl = safeHttps(d.item.obs_url);
+      document.getElementById('trSource').innerHTML = oUrl
+        ? `${esc(d.item.source)} · <a href="${esc(oUrl)}" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:none; font-weight:600;">Open ↗</a>`
         : esc(d.item.source);
 
       const pImg = document.getElementById('trImg');
-      if (d.detected && d.wiki && d.wiki.image) { pImg.src = d.wiki.image; pImg.style.display = 'block'; } else { pImg.style.display = 'none'; }
-      const pct = (d.confidence && d.confidence.conf) ? ` · ${Math.round(d.confidence.conf * 100)}% sure` : '';
+      if (d.detected && d.wiki && safeHttps(d.wiki.image)) { pImg.src = d.wiki.image; pImg.style.display = 'block'; } else { pImg.style.display = 'none'; }
+      const pct = (d.confidence && d.confidence.min_prob) ? ` · score ${Math.round(d.confidence.min_prob * 100)}%` : '';
       document.getElementById('trPred').textContent = d.detected ? (d.species || 'Detected') : (d.low_conf ? 'Stayed silent (unsure)' : 'Ignored (wind/noise)');
       document.getElementById('trCallPill').innerHTML = (d.detected && d.call_type_label)
         ? `<span class="${ctClass(d.call_type_key)}" style="margin-top:0; padding:2px 8px; font-size:10px;">${esc(d.call_type_label)}${pct}</span>` : '';
@@ -799,7 +813,9 @@
       const f = e.target.files[0]; if (!f) return;
       setStatus('Uploading…', 'busy');
       try {
-        const fd = new FormData(); fd.append('file', f);
+        const fd = new FormData();
+        fd.append('file', f);
+        fd.append('min_conf', String(Number(document.getElementById('minConf').value) / 100.0));
         const r = await fetch('/api/test_upload', { method: 'POST', body: fd });
         if (!r.ok) throw new Error(await r.text());
         showResult(await r.json(), true);
@@ -811,7 +827,7 @@
     });
     document.getElementById('btnRunAll').addEventListener('click', async () => {
       if (!testSamples.length) await loadTestSamples();
-      scTotal = scOk = scBad = 0;
+      scTotal = scOk = scUnsure = scBad = 0;
       for (const s of testSamples) await runEndpoint('/api/test_run', { id: s.id }, false);
     });
   </script>
