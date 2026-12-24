@@ -123,3 +123,20 @@
     - Exact VRAM peak: **`17,074.8 MiB / 24,576 MiB`** (`+76.8 MiB` peak overhead above `16,998.0 MiB` static weights!).
     - `exec_p50_ms=1,596.4 ms`, `exec_p95_ms=3,793.3 ms` (`AST`-only jobs `27–48 ms`).
 - **Honest next check:** Worst-case `P0` wait is `remaining(in-flight P1) + P0_exec` (`~4.67 s` behind a full `NatureLM` job).
+
+## Cycle 8: Two Separate `1×3090` Servers — Live `Qwen4` ↔ Queued `NatureLM + AST` E2E (2026-12-24)
+- **Topology:**
+  - **Node A (`1× RTX 3090`):** `NatureLM-audio` + `MIT/AST` behind `PriorityAudioQueue` (`16,998.0 MiB` static / `17,074.8 MiB` peak VRAM, public `/v1/metrics` blocked `HTTP 403`).
+  - **Node B (`1× RTX 3090`):** `Qwen4-35B-A3B-HG4-16R-OP` (`--multi-slot --slots 4`, `22,704 MiB / 24,576 MiB` VRAM, `prefix_cache=True`, `READY in 12 s`, `libhg_cuda_accel.so` built for `sm_86`).
+- **Live E2E Result (`8/8` clips, `23.53 s` wall, `78.6–81.9 tok/s`, `7/8` `prefix_hit=True`, Node A `19/19` done, `0` errors):**
+  - `house_crow` → **`ACCEPT: House Crow`** (matched `Crow 0.788 / Caw 0.784`)
+  - `green_treefrog` → **`ACCEPT: Green Treefrog`** (matched `Frog 0.939`)
+  - `jazz_music` → **`REJECT_NON_ANIMAL`** (`Music 0.518, Marimba 0.299`)
+  - `wind_gust` → **`REJECT_NON_ANIMAL`** (`Static 0.317, White noise 0.143`)
+  - `american_robin` → **`ABSTAIN_UNSURE`** (`min_prob=0.471`)
+  - `cat_meow` → **`ABSTAIN_UNSURE`** — **`Qwen4` caught `NatureLM`'s wild-species overreach** (`Meow 0.92 / Domestic animals 0.73` vs `'Asiatic Steppe Wildcat'`)!
+  - `lazuli_bunting` / `asian_koel` → conservative **`ABSTAIN_UNSURE`** where AST saw background insects / generic whistle only.
+- **Honest follow-ups caught in the run:**
+  1. `max_tokens=140` truncated 3 JSON replies — raise to `260`.
+  2. Never pass species-named `clip_id` (use opaque IDs like `clip_004` to avoid label leakage in reasoning).
+  3. Run `agent_bridge.py` with `ThreadPoolExecutor(max_workers=4)` to actually exercise all 4 live `Qwen4` decode slots simultaneously (this test polled sequentially).
