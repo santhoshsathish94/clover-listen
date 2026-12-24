@@ -112,3 +112,14 @@
   - `ESC dog` → stayed silent (`Unsure 50%`) · `ESC wind` / `car horn` / `siren` / `speech` / `baby cry` → **all stopped**
 - **Original 13-clip suite:** **`right/blocked=11 · unsure=2 · WRONG=0`**.
 - **Honest remaining limits:** `AST` still confuses `Sneezing` with `Throat clearing:70%` and `Child laughing` (overlaid with woman reading) with `Speech:71%`; real outdoor wind can defeat the `0B` tonality gate (mitigated by `min_prob >= 80%` + `AST`).
+
+## Cycle 7: `PriorityAudioQueue` — `N = 10` + `P0` Live Concurrency Pilot (2026-12-24)
+- **What was built:** `audio_queue.py` (partitioned `P0_MAX=16`/`P1_MAX=48`, `K=3` bounded fairness, `P0` latest-wins coalescing, `idempotency_key`, caller-scoped `/v1/jobs`, terminal-only eviction, single-worker lock, per-session LRU tracker, `decision`/`abstain_reason`/`raw_guess`/timing contract) + strict public/private split (`X-Clover-Key` or loopback only for `/v1/jobs` & `/v1/metrics`; public `/analyze` server-forces `P0`).
+- **What worked (verified live on Node A):**
+  - `0B` unit tests (`test_audio_queue.py`): **`6/6` passed in `0.326 s`** (caught & fixed pre-insert eviction off-by-one).
+  - Public/private security check: Cloudflare `/v1/metrics` returned **`HTTP 403`**.
+  - **`N = 10` `P1` + `1` `P0` pilot (`16.48 s` wall, `11/11` done, `0` errors, `0` OOM, `0` collisions):**
+    - **`P0 LIVE` preempted all 9 queued `P1` agent jobs** (`qwait=3,064 ms` behind in-flight `P1 #00` vs `P1 #01 qwait=4,720 ms`).
+    - Exact VRAM peak: **`17,074.8 MiB / 24,576 MiB`** (`+76.8 MiB` peak overhead above `16,998.0 MiB` static weights!).
+    - `exec_p50_ms=1,596.4 ms`, `exec_p95_ms=3,793.3 ms` (`AST`-only jobs `27–48 ms`).
+- **Honest next check:** Worst-case `P0` wait is `remaining(in-flight P1) + P0_exec` (`~4.67 s` behind a full `NatureLM` job).
