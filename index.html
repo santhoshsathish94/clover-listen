@@ -630,7 +630,17 @@
         if (history.length > 40) history.pop();
         renderFeed();
         if (d.detected) setHeroAnimal(d);
-        else setHero('noise', `Ignored · ${d.ts}`, 'No animal calling', d.caption);
+        else {
+          const astCat = d.ast && d.ast.category;
+          const astTags = (d.ast && d.ast.tags && d.ast.tags.length)
+            ? ' · AST: ' + d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(', ')
+            : '';
+          if (astCat === 'baby' || astCat === 'imitation' || astCat === 'human' || astCat === 'non_animal') {
+            setHero('noise', `${astCat.replace('_',' ')} · ${d.ts}`, d.ast.label || d.caption, `15 ms AudioSet-527 detector${astTags}`);
+          } else {
+            setHero('noise', `Ignored · ${d.ts}`, 'No animal calling', `${d.caption}${astTags}`);
+          }
+        }
       } catch (e) {
         setHero('noise', 'Connection issue', 'Could not reach server', String(e));
       }
@@ -790,11 +800,17 @@
       const pImg = document.getElementById('trImg');
       if (d.detected && d.wiki && safeHttps(d.wiki.image)) { pImg.src = d.wiki.image; pImg.style.display = 'block'; } else { pImg.style.display = 'none'; }
       const pct = (d.confidence && d.confidence.min_prob) ? ` · score ${Math.round(d.confidence.min_prob * 100)}%` : '';
-      document.getElementById('trPred').textContent = d.detected ? (d.species || 'Detected') : (d.low_conf ? 'Stayed silent (unsure)' : 'Ignored (wind/noise)');
+      const astStr = (d.ast && d.ast.tags && d.ast.tags.length)
+        ? ' · AST: ' + d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(', ')
+        : '';
+      document.getElementById('trPred').textContent = d.detected ? (d.species || 'Detected')
+        : (d.ast && (d.ast.category === 'baby' || d.ast.category === 'imitation' || d.ast.category === 'human' || d.ast.category === 'non_animal'))
+          ? d.ast.label
+          : (d.low_conf ? 'Stayed silent (unsure)' : 'Ignored (wind/noise)');
       document.getElementById('trCallPill').innerHTML = (d.detected && d.call_type_label)
         ? `<span class="${ctClass(d.call_type_key)}" style="margin-top:0; padding:2px 8px; font-size:10px;">${esc(d.call_type_label)}${pct}</span>` : '';
       document.getElementById('trCaption').textContent = d.caption || '';
-      document.getElementById('trMeta').textContent = `${Math.round(d.dsp.peak_hz)} Hz · ${Math.round(d.dsp.peak_ratio)}× · ${d.infer_ms ? (d.infer_ms/1000).toFixed(2)+'s GPU' : '0 ms GPU'}`;
+      document.getElementById('trMeta').textContent = `${Math.round(d.dsp.peak_hz)} Hz · ${Math.round(d.dsp.peak_ratio)}× · ${d.infer_ms ? (d.infer_ms/1000).toFixed(2)+'s GPU' : '0 ms NatureLM'}${astStr}`;
     }
 
     async function runEndpoint(url, payload, autoplay) {

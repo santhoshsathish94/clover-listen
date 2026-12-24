@@ -75,7 +75,17 @@ app = FastAPI()
 _model_lock = threading.Lock()
 _nature_model = None
 _nature_cfg = None
+_ast_fe = None
+_ast_model = None
 _device = "cuda" if torch.cuda.is_available() else "cpu"
+
+AST_MODEL_ID = os.environ.get("AST_MODEL_ID", "MIT/ast-finetuned-audioset-10-10-0.4593")
+
+# Broad AudioSet-527 category matchers (used BEFORE NatureLM-audio!)
+HUMAN_LABELS = ("speech", "conversation", "narration", "babbling", "whistl", "hum", "singing", "laughter", "giggle", "screaming", "shout", "yell", "whisper", "cough", "sneeze", "snort")
+BABY_LABELS = ("baby cry", "infant cry", "babbling", "baby laughter", "crying, sobbing")
+ANIMAL_LABELS = ("animal", "bird", "crow", "caw", "fowl", "chicken", "rooster", "duck", "goose", "owl", "pigeon", "dove", "chirp", "tweet", "squawk", "frog", "croak", "toad", "cricket", "insect", "bee", "cicada", "cat", "meow", "purr", "dog", "bark", "howl", "growl", "wolf", "whale", "dolphin", "horse", "cow", "cattle", "sheep", "goat", "pig", "monkey", "wildlife", "wild animals", "domestic animals")
+NON_ANIMAL_LABELS = ("music", "musical instrument", "guitar", "piano", "drum", "marimba", "jazz", "rock", "pop music", "hip hop", "electronic music", "vehicle", "car", "traffic", "truck", "motorcycle", "siren", "alarm", "horn", "airplane", "helicopter", "train", "subway", "gunshot", "explosion", "artillery", "water", "stream", "waterfall", "rain", "wind", "white noise", "pink noise", "static", "waterfall", "television", "radio")
 
 
 class AmbientFloorTracker:
@@ -397,6 +407,74 @@ def normalize_call_type(raw: str) -> tuple[str, str]:
     return "unknown", raw.strip()[:28] or "Call"
 
 
+def load_ast():
+    global _ast_fe, _ast_model
+    if _ast_model is not None:
+        return
+    try:
+        from transformers import AutoFeatureExtractor, ASTForAudioClassification
+        t0 = time.time()
+        print(f"[AST] Loading calibrated AudioSet-527 pre-gate ({AST_MODEL_ID}) ...", flush=True)
+        _ast_fe = AutoFeatureExtractor.from_pretrained(AST_MODEL_ID)
+        _ast_model = ASTForAudioClassification.from_pretrained(AST_MODEL_ID).to(_device).eval()
+        print(f"[AST] READY in {time.time()-t0:.1f}s | {len(_ast_model.config.id2label)} labels", flush=True)
+    except Exception as e:
+        print(f"[AST] Skipped (load failed: {e})", flush=True)
+
+
+def run_ast_tags(wav: np.ndarray, sr: int = 16000, top_k: int = 5) -> dict:
+    """Fast ~15 ms calibrated AudioSet-527 classification (detects human/imitation/baby/music/animal)."""
+    if _ast_model is None or _ast_fe is None:
+        return {"enabled": False, "tags": [], "category": "unknown", "label": "", "should_run_naturelm": True, "ast_ms": 0.0}
+    if sr != 16000:
+        import librosa
+        wav = librosa.resample(wav, orig_sr=sr, target_sr=16000)
+    y = _cap_normalize(np.asarray(wav, dtype=np.float32).squeeze())
+    if y.size > 16000 * 10:
+        y = y[: 16000 * 10]
+    t0 = time.perf_counter()
+    with _model_lock, torch.inference_mode():
+        inp = _ast_fe(y, sampling_rate=16000, return_tensors="pt").to(_device)
+        probs = torch.sigmoid(_ast_model(**inp).logits[0])
+        topv, topi = torch.topk(probs, top_k)
+    ast_ms = (time.perf_counter() - t0) * 1000.0
+    tags = [{"label": _ast_model.config.id2label[int(i)], "prob": round(float(v), 3)} for v, i in zip(topv, topi)]
+
+    def _max_match(kws: tuple[str, ...]) -> tuple[str, float]:
+        best_l, best_p = "", 0.0
+        for t in tags:
+            low = t["label"].lower()
+            if any(k in low for k in kws) and t["prob"] > best_p:
+                best_l, best_p = t["label"], t["prob"]
+        return best_l, best_p
+
+    baby_l, baby_p = _max_match(BABY_LABELS)
+    human_l, human_p = _max_match(HUMAN_LABELS)
+    animal_l, animal_p = _max_match(ANIMAL_LABELS)
+    non_l, non_p = _max_match(NON_ANIMAL_LABELS)
+
+    # Human imitating an animal (both speech/whistle + animal sound present!)
+    if baby_p >= 0.25:
+        return {"enabled": True, "tags": tags, "category": "baby", "label": f"Infant sound: {baby_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+    if human_p >= 0.20 and animal_p >= 0.15 and "whistl" not in human_l.lower():
+        return {"enabled": True, "tags": tags, "category": "imitation", "label": f"Human imitating {animal_l}?", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+    # Clear non-animal (music, vehicle, stream, siren, etc.) with no strong animal cue
+    if non_p >= 0.22 and animal_p < 0.20:
+        return {"enabled": True, "tags": tags, "category": "non_animal", "label": f"Non-animal: {non_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+    # Pure human speech / laughter / cough (NOT whistling, so whistling birds like Asian Koel still pass!)
+    if human_p >= 0.30 and animal_p < 0.15 and "whistl" not in human_l.lower():
+        return {"enabled": True, "tags": tags, "category": "human", "label": f"Human: {human_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+    # Animal / bird / frog / cat / dog detected (or uncertain -> let NatureLM + 80% min_prob decide)
+    return {
+        "enabled": True,
+        "tags": tags,
+        "category": "animal" if animal_p >= 0.15 else "uncertain",
+        "label": animal_l if animal_p >= 0.15 else (tags[0]["label"] if tags else ""),
+        "should_run_naturelm": True,
+        "ast_ms": round(ast_ms, 1),
+    }
+
+
 def load_naturelm():
     global _nature_model, _nature_cfg
     if _nature_model is not None:
@@ -613,9 +691,11 @@ def _score_test(item: dict, detected: bool, skipped: bool, species: str, caption
 
 
 def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_conf: float = DEFAULT_MIN_PROB) -> dict:
-    # Isolated floor tracker per evaluation (zero race on live mic state!)
+    # AST runs FIRST (~15 ms) on ANY non-silent sound (even broader human imitations & baby cries!)
     local_floor = AmbientFloorTracker(floor_db=-48.0, initialized=True)
     dsp = extract_dsp_features(wav, sr, floor_tracker=local_floor)
+    is_audible = dsp["peak_rms_db"] >= -42.0
+    ast_info = run_ast_tags(wav, sr) if is_audible else {"enabled": _ast_model is not None, "tags": [], "category": "silent", "label": "Too quiet", "should_run_naturelm": False, "ast_ms": 0.0}
     passed, reason = apply_gate(dsp, thresh_db=-42.0, min_snr_db=6.0, min_tonality=0.94, min_peak_ratio=1500.0)
     dsp["active"] = passed
     dsp["gate_reason"] = reason
@@ -627,7 +707,9 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     is_animal = False
     low_conf = False
 
-    if _nature_model is not None and passed:
+    if ast_info["enabled"] and ast_info["category"] in ("baby", "imitation", "human", "non_animal"):
+        caption = f"{ast_info['label']} (skipped wildlife model)"
+    elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
         t1 = time.perf_counter()
         raw_guess, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
         if is_noise_caption(raw_guess):
@@ -646,7 +728,7 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     else:
         caption = reason
 
-    verdict = _score_test(item, is_animal, not passed, species, caption) if item.get("label") else ("detected" if is_animal else "blocked")
+    verdict = _score_test(item, is_animal, not (passed and ast_info.get("should_run_naturelm", True)), species, caption) if item.get("label") else ("detected" if is_animal else "blocked")
     if item.get("label") and low_conf:
         verdict = "abstained_noise" if item.get("category") == "Noise Control" else "abstained_unsure"
     return {
@@ -656,6 +738,7 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
         "low_conf": low_conf,
         "raw_guess": raw_guess,
         "confidence": conf_info,
+        "ast": ast_info,
         "detected": is_animal,
         "species": species,
         "call_type_key": call_type_key,
@@ -912,6 +995,8 @@ async def analyze(req: Request):
     def _work():
         t0 = time.perf_counter()
         dsp = extract_dsp_features(wav, sr)
+        is_audible = dsp["peak_rms_db"] >= thresh_db
+        ast_info = run_ast_tags(wav, sr) if is_audible else {"enabled": _ast_model is not None, "tags": [], "category": "silent", "label": "Too quiet", "should_run_naturelm": False, "ast_ms": 0.0}
         passed, reason = apply_gate(dsp, thresh_db=thresh_db, min_snr_db=min_snr_db, min_tonality=min_tonality, min_peak_ratio=min_peak_ratio)
         dsp["active"] = passed
         dsp["gate_reason"] = reason
@@ -923,7 +1008,9 @@ async def analyze(req: Request):
         is_animal = False
         low_conf = False
 
-        if _nature_model is not None and passed:
+        if ast_info["enabled"] and ast_info["category"] in ("baby", "imitation", "human", "non_animal"):
+            caption = ast_info["label"]
+        elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
             t1 = time.perf_counter()
             try:
                 raw_sp, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
@@ -959,7 +1046,7 @@ async def analyze(req: Request):
                 saved_file = save_clip_wav(
                     wav,
                     sr,
-                    {"ts": ts_str, "caller": caller, "species": species, "confidence": conf_info, "call_type": call_type_label, "caption": caption, "dsp": dsp},
+                    {"ts": ts_str, "caller": caller, "species": species, "confidence": conf_info, "ast": ast_info["tags"], "call_type": call_type_label, "caption": caption, "dsp": dsp},
                 )
             except Exception:
                 saved_file = None
@@ -969,6 +1056,7 @@ async def analyze(req: Request):
             "detected": is_animal,
             "low_conf": low_conf,
             "confidence": conf_info,
+            "ast": ast_info,
             "skipped": not passed,
             "species": species,
             "call_type_key": call_type_key,
@@ -987,5 +1075,6 @@ async def analyze(req: Request):
 
 
 if __name__ == "__main__":
+    load_ast()
     load_naturelm()
     uvicorn.run(app, host="0.0.0.0", port=8080, log_level="warning")
