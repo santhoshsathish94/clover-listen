@@ -140,3 +140,39 @@
   1. `max_tokens=140` truncated 3 JSON replies — raise to `260`.
   2. Never pass species-named `clip_id` (use opaque IDs like `clip_004` to avoid label leakage in reasoning).
   3. Run `agent_bridge.py` with `ThreadPoolExecutor(max_workers=4)` to actually exercise all 4 live `Qwen4` decode slots simultaneously (this test polled sequentially).
+
+## Cycle 9: `93 KB` `clover-gates.wasm` Client-Side Edge Gate (2026-12-24)
+- **What changed:** Mounted Clover Cycle 50's `93,375 B` `static/clover-gates.wasm` at `GET /static/clover-gates.wasm` and wired `initCloverWasm()` + `runCloverWasmEdge()` into `index.html` (`g_aud_in[1024]`, `clover_3d_step_frame`, `rms/est_hz/gate19`, skipping dead silence before upload).
+- **Verified live over HTTPS (`https://listen.cloverframework.com/`):**
+  - `#wasmStatus`: **`Clover WASM edge gate ready · 91 KB · loaded in 911.0 ms`**
+  - `/static/clover-gates.wasm`: `HTTP 200` (`application/wasm`, gzip), **0** JS console errors, **0** WebAssembly errors, **0** HTTP 4xx/5xx.
+  - Updated tab-specific 3-step cards, meter labels (`tonality %` for non-animal tabs), feed titles, and honest spectrogram axis labels (`0–8 kHz (↑ pitch)`).
+
+## Cycle 10: `Humans` Tab Specialists (`H1 + H2 + H3`) + `clover-reviewer` Audit (2026-12-24)
+- **What was built on Node A (`17,452 MiB / 24,576 MiB` total VRAM, `6,676 MiB` free — all 4 models resident together):**
+  - **`H1` (`humans_dsp.py`, `0B` CPU):** Boersma (1993) Hann-normalized autocorrelation pitch (`F0` `65–500 Hz`, `45 ms` frame), semitone swing, dynamic range, burst rate, and SVG pitch contour sparkline. **`6/6` unit tests pass in `0.113 s`** (incl. `90 Hz` bass male voice, sub-65 Hz stereo, frame-0 burst guard).
+  - **`H2` (`faster-whisper-small`, CUDA `float16`, `+741 MiB`):** Multilingual ASR (English / Tamil / 90+ languages) passing `np.ndarray` directly (bypasses `av 19.1.0` `metadata_errors` bug).
+  - **`H3` (`superb/wav2vec2-base-superb-er`, CUDA, `+661 MiB`):** Ranked 4-way vocal-tone cues (`Neutral / Happy / Angry / Sad`) with honest `"Uncertain"` abstention (`top1 < 0.60` or margin `< 0.18`).
+- **`N = 1` bugs caught & fixed (via probe + `clover-reviewer` `REVISE`):**
+  - `human_laugh.wav` initially hallucinated Tibetan (`lang=bo 0.28`); `esc_wind.wav` (`hap 0.79`) & `esc_baby_cry.wav` (`hap 0.53`) misled the acted-speech SER model.
+  - Fixed by strict AST + conflict gating (drop `voiced_ratio` bypass so `H3` requires `H2 status=="ok"` + excludes `singing`/`laughter`/`baby cry`/`child speech`/`screaming`/`animal`), `avg_logprob >= -1.0` + `compression_ratio <= 2.4`, `10 s` pre-resample cap + `0.5 s` min guard, `torch.cuda.mem_get_info()` VRAM reporting, `int32`/stereo WAV fix in `agent_bridge.py`, and `focusGen` UI fencing.
+- **Verified live HTTPS `Humans` E2E (`8/8` zero leaks):**
+  - `human_speech.wav`: `Speech (84%)` | `f0=243.5 Hz` | **`asr=ok lang=en`** (`591 ms`) | **`ser=uncertain`**
+  - `human_singing.wav`, `human_whistle.wav`, `esc_baby_cry.wav`, `esc_wind.wav`, `esc_cat.wav`, `esc_crow.wav`: **`asr=non_speech`, `ser=skipped_non_speech`** (`91–113 ms`)
+  - `human_laugh.wav`: **`asr=uncertain ''` (no hallucination!), `ser=skipped_non_speech`**
+- **Honest remaining limits:**
+  1. Boersma `45 ms` Hann normalization lifts weak wind resonances (`esc_wind.wav` `voiced_ratio=0.41`).
+  2. Real spoken multi-word Tamil sentence clip not yet benchmarked (`Ta-Anthurium.wav` from Commons was only the 1-word loanword `"Anthurium"`).
+
+## Cycle 11: Opaque-ID Blind 13-Clip `ESC-50` Two-GPU Sweep (`4` Concurrent `Qwen4` Slots) (2026-12-24)
+- **Fixes applied in `agent_bridge.py`:** `max_tokens=260` (eliminated truncation), opaque `clip_001`–`clip_013` IDs (zero filename/species hint leakage), `ThreadPoolExecutor(max_workers=4)`, `--wav-dir` PCM upload with `int32`/stereo downmixing + `_CLIP_ID_RE` validation.
+- **Aggregate throughput & reliability (`29.39 s` wall across both `1×3090` servers):**
+  - **`VALID_JSON`: `13/13`** (`BAD_OR_TRUNC=0`)
+  - **`PREFIX_HITS`: `12/13`** (every agent after cold slot 0 hit KV prefix cache)
+  - **Slot balance:** **`{0: 3, 1: 3, 2: 3, 3: 4}`** (all 4 live `Qwen4-35B-HG4` slots exercised simultaneously)
+  - **Decode speed:** `24.1–80.9 tok/s` per stream (`24–39 tok/s` while 4 slots active; `80.9 tok/s` single-stream)
+  - **Node A `/v1/metrics`:** `jobs_done=21`, **`jobs_error=0`**, `dropped_429=0`, `exec_p50_ms=112.8 ms`, `exec_p95_ms=1,715.7 ms`, `vram_device_used_mb=18,743.4 MB / 25,298.1 MB`
+- **Blind grading (`0 / 7` false positives, `0 / 6` wrong species):**
+  - **Animals (`5` accepted, `1` honestly abstained, `0` wrong):** `esc_crow → Crow` *(discarded `Broad-tailed Hummingbird`)*, `esc_frog → Frog` *(discarded `Mediterranean Tree Frog`)*, `esc_cat → Cat` *(discarded `Common Chaffinch`)*, `esc_rooster → Red Junglefowl`, `esc_bird → Great-tailed Grackle`, `esc_dog → ABSTAIN_UNSURE` *(discarded `Red Fox`, flat AST `0.16`)*.
+  - **Non-animals & Humans (`7 / 7 = 100%` rejected):** `esc_wind`, `esc_car_horn`, `esc_siren`, `esc_clap`, `esc_baby_cry`, `esc_laugh` *(discarded `Willow Ptarmigan`)*, `human_speech` → all `REJECT_NON_ANIMAL`.
+- **Minor schema note:** `qwen4-agent-02` (`clip_003`) emitted `"raw_guess": null` instead of `"raw_guess_kept": null` (valid JSON, still `ACCEPT: Cat`).

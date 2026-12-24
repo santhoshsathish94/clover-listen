@@ -44,6 +44,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audio_queue import AudioJob, PriorityAudioQueue, QueueFullError, SessionTrackerStore
+from humans_dsp import extract_human_prosody
 
 NLM_REPO = os.environ.get("NLM_REPO", "/root/NatureLM-audio")
 sys.path.insert(0, NLM_REPO)
@@ -83,9 +84,15 @@ _nature_model = None
 _nature_cfg = None
 _ast_fe = None
 _ast_model = None
+_whisper_model = None
+_ser_fe = None
+_ser_model = None
 _device = "cuda" if torch.cuda.is_available() else "cpu"
 
 AST_MODEL_ID = os.environ.get("AST_MODEL_ID", "MIT/ast-finetuned-audioset-10-10-0.4593")
+WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "small")
+SER_MODEL_ID = os.environ.get("SER_MODEL_ID", "superb/wav2vec2-base-superb-er")
+SER_LABELS = {"neu": "Neutral", "hap": "Happy", "ang": "Angry", "sad": "Sad"}
 
 # Broad AudioSet-527 category matchers (honest high-confidence routing only — no guessed "imitation" stories!)
 BABY_PLAY_LABELS = ("babbling", "baby laughter", "giggle", "chuckle", "coo")
@@ -251,9 +258,40 @@ def _execute_audio_job(job: AudioJob) -> dict:
     decision = "no_signal"
     abstain_reason = None
 
+    human_prosody = None
+    human_speech = None
+    human_emotion = None
+    prosody_ms = 0.0
     if focus in ("babies", "humans"):
         caption = ast_info["label"] if is_audible else "Too quiet"
         decision = "accepted" if is_audible else "no_signal"
+        if focus == "humans" and is_audible and not job.cancelled:
+            tp0 = time.perf_counter()
+            human_prosody = extract_human_prosody(wav, sr)
+            prosody_ms = round((time.perf_counter() - tp0) * 1000.0, 1)
+            gates = ast_info.get("human_gates") or {}
+            adult_sp_p = float(gates.get("adult_speech_prob", 0.0))
+            bg_prob = float(gates.get("bg_prob", 0.0))
+            mimic_p = float(gates.get("mimic_prob", 0.0))
+            conflict_p = float(gates.get("non_speech_conflict_prob", 0.0))
+            # H2: Strict speech gate (blocks wind, music, singing, baby cry, animal mimic)
+            if not job.cancelled and adult_sp_p >= 0.25 and bg_prob < 0.45 and mimic_p < 0.25 and conflict_p < 0.35:
+                human_speech = run_whisper_human(wav, sr)
+            else:
+                human_speech = {"enabled": _whisper_model is not None, "status": "non_speech", "language": None, "language_prob": 0.0, "text": "", "no_speech_prob": 1.0, "whisper_ms": 0.0}
+            # H3: Strict adult speech gate — requires verified Whisper transcript (no voiced_ratio bypass!)
+            speech_ok = (
+                not job.cancelled
+                and human_speech.get("status") == "ok"
+                and adult_sp_p >= 0.35
+                and bg_prob < 0.45
+                and mimic_p < 0.20
+                and conflict_p < 0.25
+            )
+            if speech_ok:
+                human_emotion = run_ser_human(wav, sr)
+            else:
+                human_emotion = {"enabled": _ser_model is not None, "status": "skipped_non_speech", "label": "Not run (needs clear speech)", "scores": [], "ser_ms": 0.0}
     elif ast_info["enabled"] and ast_info["category"] == "non_animal":
         caption = ast_info["label"]
         decision = "no_signal"
@@ -308,6 +346,9 @@ def _execute_audio_job(job: AudioJob) -> dict:
         "confidence": conf_info,
         "min_conf_used": min_conf,
         "ast": ast_info,
+        "prosody": human_prosody,
+        "speech": human_speech,
+        "emotion": human_emotion,
         "skipped": not (passed and ast_info.get("should_run_naturelm", True)) if focus == "animals" else (not is_audible),
         "species": species,
         "call_type_key": call_type_key,
@@ -316,7 +357,13 @@ def _execute_audio_job(job: AudioJob) -> dict:
         "wiki": wiki,
         "dsp": dsp,
         "infer_ms": round(naturelm_ms, 1),
-        "timing": {"ast_ms": ast_info.get("ast_ms", 0.0), "naturelm_ms": round(naturelm_ms, 1)},
+        "timing": {
+            "ast_ms": ast_info.get("ast_ms", 0.0),
+            "naturelm_ms": round(naturelm_ms, 1),
+            "prosody_ms": prosody_ms,
+            "whisper_ms": (human_speech or {}).get("whisper_ms", 0.0),
+            "ser_ms": (human_emotion or {}).get("ser_ms", 0.0),
+        },
         "ts": ts_str,
         "saved_file": saved_file,
         "saved_clips": count_saved_clips(),
@@ -637,14 +684,116 @@ def load_ast():
         print(f"[AST] Skipped (load failed: {e})", flush=True)
 
 
+def load_human_specialists():
+    """Load H2 (faster-whisper multilingual) + H3 (SUPERB wav2vec2 SER) on Node A."""
+    global _whisper_model, _ser_fe, _ser_model
+    if _whisper_model is None:
+        try:
+            from faster_whisper import WhisperModel
+            t0 = time.time()
+            print(f"[H2] Loading faster-whisper '{WHISPER_MODEL_SIZE}' on {_device} ...", flush=True)
+            _whisper_model = WhisperModel(
+                WHISPER_MODEL_SIZE,
+                device=_device if _device == "cuda" else "cpu",
+                compute_type="float16" if _device == "cuda" else "int8",
+            )
+            print(f"[H2] READY in {time.time()-t0:.1f}s", flush=True)
+        except Exception as e:
+            print(f"[H2] Skipped (load failed: {e})", flush=True)
+    if _ser_model is None:
+        try:
+            from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
+            t0 = time.time()
+            print(f"[H3] Loading speech emotion model ({SER_MODEL_ID}) ...", flush=True)
+            _ser_fe = AutoFeatureExtractor.from_pretrained(SER_MODEL_ID)
+            _ser_model = AutoModelForAudioClassification.from_pretrained(SER_MODEL_ID).to(_device).eval()
+            print(f"[H3] READY in {time.time()-t0:.1f}s | labels={_ser_model.config.id2label}", flush=True)
+        except Exception as e:
+            print(f"[H3] Skipped (load failed: {e})", flush=True)
+
+
+def run_whisper_human(wav: np.ndarray, sr: int = 16000) -> dict:
+    """H2: Multilingual ASR (Tamil, English, 90+ langs) via numpy input (avoids PyAV metadata_errors)."""
+    if _whisper_model is None:
+        return {"enabled": False, "status": "unavailable", "language": None, "language_prob": 0.0, "text": "", "no_speech_prob": 1.0, "whisper_ms": 0.0}
+    y = np.asarray(wav, dtype=np.float32).squeeze()
+    if y.size > sr * 10:
+        y = y[: sr * 10]
+    if sr != 16000:
+        import librosa
+        y = librosa.resample(y, orig_sr=sr, target_sr=16000)
+    if y.size < 8000:
+        return {"enabled": True, "status": "uncertain", "language": None, "language_prob": 0.0, "text": "", "no_speech_prob": 1.0, "whisper_ms": 0.0}
+    y = _cap_normalize(y)
+    t0 = time.perf_counter()
+    try:
+        with _model_lock:
+            segs, info = _whisper_model.transcribe(y, beam_size=1, vad_filter=True)
+            segs = list(segs)
+    except Exception:
+        return {"enabled": True, "status": "error", "language": None, "language_prob": 0.0, "text": "", "no_speech_prob": 1.0, "whisper_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    ms = (time.perf_counter() - t0) * 1000.0
+    # Drop hallucinated/repetitive segments via avg_logprob & compression_ratio too
+    good_segs = [
+        s for s in segs
+        if float(getattr(s, "no_speech_prob", 1.0)) <= 0.60
+        and float(getattr(s, "avg_logprob", -9.0)) >= -1.0
+        and float(getattr(s, "compression_ratio", 9.0)) <= 2.4
+        and s.text.strip()
+    ]
+    txt = " ".join(s.text.strip() for s in good_segs).strip()
+    nsp = float(max([s.no_speech_prob for s in segs], default=1.0))
+    lp = float(getattr(info, "language_probability", 0.0) or 0.0)
+    lang = getattr(info, "language", None)
+    if not txt or lp < 0.55:
+        return {"enabled": True, "status": "uncertain", "language": lang if lp >= 0.55 else None, "language_prob": round(lp, 3), "text": "", "no_speech_prob": round(nsp, 3), "whisper_ms": round(ms, 1)}
+    return {"enabled": True, "status": "ok", "language": lang, "language_prob": round(lp, 3), "text": txt[:280], "no_speech_prob": round(nsp, 3), "whisper_ms": round(ms, 1)}
+
+
+def run_ser_human(wav: np.ndarray, sr: int = 16000) -> dict:
+    """H3: Ranked acted-speech emotion probabilities with honest 'Uncertain' abstention."""
+    if _ser_model is None or _ser_fe is None:
+        return {"enabled": False, "status": "unavailable", "label": "Unavailable", "scores": [], "ser_ms": 0.0}
+    y = np.asarray(wav, dtype=np.float32).squeeze()
+    if y.size > sr * 8:
+        y = y[: sr * 8]
+    if sr != 16000:
+        import librosa
+        y = librosa.resample(y, orig_sr=sr, target_sr=16000)
+    if y.size < 8000:
+        return {"enabled": True, "status": "skipped_non_speech", "label": "Not run (clip too short)", "scores": [], "ser_ms": 0.0}
+    y = _cap_normalize(y)
+    t0 = time.perf_counter()
+    try:
+        with _model_lock, torch.inference_mode():
+            inp = _ser_fe(y, sampling_rate=16000, return_tensors="pt").to(_device)
+            probs = torch.softmax(_ser_model(**inp).logits[0], dim=-1).detach().cpu().numpy()
+    except Exception:
+        return {"enabled": True, "status": "error", "label": "Unavailable (model error)", "scores": [], "ser_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    ms = (time.perf_counter() - t0) * 1000.0
+    id2l = _ser_model.config.id2label
+    ranked = sorted(
+        [{"code": id2l[i], "label": SER_LABELS.get(id2l[i], id2l[i]), "prob": round(float(probs[i]), 3)} for i in range(len(probs))],
+        key=lambda x: -x["prob"],
+    )
+    top1 = ranked[0]["prob"] if ranked else 0.0
+    top2 = ranked[1]["prob"] if len(ranked) > 1 else 0.0
+    if top1 < 0.60 or (top1 - top2) < 0.18:
+        return {"enabled": True, "status": "uncertain", "label": "Uncertain (close scores)", "scores": ranked, "ser_ms": round(ms, 1)}
+    return {"enabled": True, "status": "ok", "label": f"{ranked[0]['label']} ({int(top1 * 100)}%)", "scores": ranked, "ser_ms": round(ms, 1)}
+
+
 def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> dict:
     """Isolated 15 ms AudioSet-527 analyzer tailored per tab so Babies, Animals, and Humans never collide."""
     if _ast_model is None or _ast_fe is None:
         return {"enabled": False, "focus": focus, "tags": [], "category": "unknown", "label": "", "groups": {}, "should_run_naturelm": focus == "animals", "ast_ms": 0.0}
+    y_in = np.asarray(wav, dtype=np.float32).squeeze()
+    if y_in.size > sr * 10:
+        y_in = y_in[: sr * 10]
     if sr != 16000:
         import librosa
-        wav = librosa.resample(wav, orig_sr=sr, target_sr=16000)
-    y = _cap_normalize(np.asarray(wav, dtype=np.float32).squeeze())
+        y_in = librosa.resample(y_in, orig_sr=sr, target_sr=16000)
+    y = _cap_normalize(y_in)
     if y.size > 16000 * 10:
         y = y[: 16000 * 10]
     t0 = time.perf_counter()
@@ -695,6 +844,9 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
 
     if focus == "humans":
         sp_l, sp_p = _group_max(("speech", "conversation", "narration", "whisper", "shout", "yell", "screaming"))
+        adult_sp_l, adult_sp_p = _group_max(("speech", "conversation", "narration", "whisper"))
+        # Exclude child speech, shouting, singing, laughter, baby cries from adult-speech H2/H3 gates
+        _, conflict_p = _group_max(("child speech", "singing", "choir", "humming", "laughter", "giggle", "chuckle", "baby cry", "infant cry", "crying, sobbing", "wail", "whimper", "screaming", "shout", "yell"))
         ex_l, ex_p = _group_max(("laughter", "giggle", "chuckle", "singing", "humming", "whistl", "cough", "sneeze", "snort"))
         mimic_l, mimic_p = _group_max(("meow", "cat", "bark", "dog", "howl", "crow", "caw", "chirp", "tweet", "bird", "rooster", "moo", "frog", "croak", "animal"))
         bg_l, bg_p = _group_max(NON_ANIMAL_LABELS)
@@ -706,7 +858,22 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
         }
         # Surface top raw tag honestly — zero fake claims about WHO made it!
         label = f"{tags[0]['label']} ({int(tags[0]['prob']*100)}%)" if tags and tags[0]["prob"] >= 0.12 else "Quiet / unclear"
-        return {"enabled": True, "focus": "humans", "tags": tags, "category": "human_mode", "label": label, "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+        return {
+            "enabled": True,
+            "focus": "humans",
+            "tags": tags,
+            "category": "human_mode",
+            "label": label,
+            "groups": groups,
+            "human_gates": {
+                "adult_speech_prob": adult_sp_p,
+                "bg_prob": bg_p,
+                "mimic_prob": mimic_p,
+                "non_speech_conflict_prob": conflict_p,
+            },
+            "should_run_naturelm": False,
+            "ast_ms": round(ast_ms, 1),
+        }
 
     # focus == "animals": cross-check AST broad taxon vs NatureLM-audio (prevents Crow->Hummingbird & Frog/Cat misses!)
     animal_l, animal_p = _group_max(ANIMAL_LABELS)
@@ -1095,11 +1262,20 @@ async def serve_clover_wasm():
 @app.get("/health")
 async def health():
     vram = torch.cuda.memory_allocated() / 1e6 if torch.cuda.is_available() else 0
+    dev_used, dev_total = 0.0, 0.0
+    if torch.cuda.is_available():
+        free_b, total_b = torch.cuda.mem_get_info()
+        dev_used = (total_b - free_b) / 1e6
+        dev_total = total_b / 1e6
     return {
         "ok": True,
         "model_loaded": _nature_model is not None,
+        "whisper_loaded": _whisper_model is not None,
+        "ser_loaded": _ser_model is not None,
         "device": _device,
         "vram_mb": round(vram, 1),
+        "vram_device_used_mb": round(dev_used, 1),
+        "vram_device_total_mb": round(dev_total, 1),
         "saved_clips": count_saved_clips(),
     }
 
@@ -1225,6 +1401,10 @@ async def v1_metrics(req: Request):
     m = _get_queue().metrics()
     m["vram_allocated_mb"] = round(torch.cuda.memory_allocated() / 1e6, 1) if torch.cuda.is_available() else 0.0
     m["vram_peak_mb"] = round(torch.cuda.max_memory_allocated() / 1e6, 1) if torch.cuda.is_available() else 0.0
+    if torch.cuda.is_available():
+        free_b, total_b = torch.cuda.mem_get_info()
+        m["vram_device_used_mb"] = round((total_b - free_b) / 1e6, 1)
+        m["vram_device_total_mb"] = round(total_b / 1e6, 1)
     m["active_sessions"] = len(_floor_store)
     return m
 
@@ -1360,6 +1540,8 @@ async def analyze(req: Request):
     wav = np.frombuffer(raw, dtype=np.float32).copy()
     if not np.all(np.isfinite(wav)):
         raise HTTPException(400, "Audio contains NaN/Inf")
+    if wav.size / max(1, sr) > 25.0:
+        raise HTTPException(413, "Audio duration exceeds 25s")
 
     # Public /analyze is ALWAYS server-forced P0 (ignores any client priority field!)
     session_id = str(body.get("session_id", "default"))[:64]
@@ -1382,6 +1564,7 @@ async def analyze(req: Request):
 if __name__ == "__main__":
     _acquire_single_worker_lock()
     load_ast()
+    load_human_specialists()
     load_naturelm()
     _get_queue()
     uvicorn.run(app, host="0.0.0.0", port=8080, workers=1, log_level="warning")

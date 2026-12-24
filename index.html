@@ -309,6 +309,9 @@
           </div>
         </div>
         <div id="heroCap" class="hero-cap" style="display:none;"></div>
+        <div id="heroSpeech" class="card" style="display:none; margin-top:11px; padding:11px; text-align:left; background:var(--tint); box-shadow:none;"></div>
+        <div id="heroEmotion" class="card" style="display:none; margin-top:8px; padding:11px; text-align:left; background:var(--tint); box-shadow:none;"></div>
+        <div id="heroProsody" class="card" style="display:none; margin-top:8px; padding:11px; text-align:left; background:var(--tint); box-shadow:none;"></div>
         <div id="heroGroups" class="grp-grid" style="display:none;"></div>
         <div id="heroTags" class="tag-chips" style="display:none;"></div>
       </div>
@@ -321,26 +324,26 @@
       <div class="card">
         <div class="meter-grid">
           <div>
-            <div class="meter-label"><span>Sound vs Wind</span><b id="snrVal">—</b></div>
+            <div class="meter-label"><span id="meter1Lbl">Sound vs Wind</span><b id="snrVal">—</b></div>
             <div class="bar"><div id="snrBar"></div></div>
           </div>
           <div>
-            <div class="meter-label"><span>Peak vs Noise</span><b id="tonalVal">—</b></div>
+            <div class="meter-label"><span id="meter2Lbl">Peak vs Noise</span><b id="tonalVal">—</b></div>
             <div class="bar"><div id="tonalBar"></div></div>
           </div>
         </div>
         <canvas id="spec" height="112"></canvas>
         <div class="spec-hint">
-          <span>Low (0–2 kHz)</span>
+          <span>Earlier</span>
           <span id="liveHz">Waiting for mic…</span>
-          <span>High (2–8 kHz)</span>
+          <span>0–8 kHz (↑ pitch)</span>
         </div>
         <div id="wasmStatus" style="margin-top:7px; font-size:10.5px; color:var(--subtle); text-align:center;">
           Edge gate: loading Clover 93 KB WASM…
         </div>
       </div>
 
-      <div class="steps">
+      <div id="modeSteps" class="steps">
         <div class="step"><b>1. Filter Wind</b><span>0B gate drops flat noise</span></div>
         <div class="step"><b>2. Identify</b><span>Species + call type + photo</span></div>
         <div class="step"><b>3. Save Calls</b><span>Clean .wav dataset only</span></div>
@@ -348,7 +351,7 @@
 
       <div class="card">
         <div class="feed-head">
-          <h2>Detected Calls</h2>
+          <h2 id="feedTitle">Detected Calls</h2>
           <div class="feed-actions">
             <label class="check" style="font-size:11px; color:var(--muted);">
               <input id="showNoise" type="checkbox" /> Show skipped
@@ -485,7 +488,7 @@
   <script>
     let audioCtx = null, stream = null, workNode = null, analyser = null, gainNode = null, hpNode = null;
     let running = false, inFlight = false, pcmBuf = [], rafId = null;
-    let activeFocus = 'animals'; // 'animals' | 'babies' | 'humans'
+    let activeFocus = 'animals', focusGen = 0; // 'animals' | 'babies' | 'humans'
     const sessionId = sessionStorage.getItem('clover_sid') || (() => {
       const id = 's_' + Math.random().toString(36).slice(2, 12);
       sessionStorage.setItem('clover_sid', id);
@@ -536,13 +539,95 @@
         tagEl.style.display = 'none';
       }
     }
-    function setHero(mode, tag, title, sub, ast) {
+    function renderProsody(p) {
+      const el = document.getElementById('heroProsody');
+      if (!p || activeFocus !== 'humans') { el.style.display = 'none'; el.innerHTML = ''; return; }
+      const pts = (p.contour_hz || []);
+      const valid = pts.filter(v => typeof v === 'number' && isFinite(v));
+      let svgHtml = '';
+      if (valid.length >= 2) {
+        const W = 280, H = 44, lo = Math.max(55, Math.min(...valid) - 15), hi = Math.min(520, Math.max(...valid) + 15);
+        const span = Math.max(30, hi - lo);
+        let d = '', pen = false;
+        pts.forEach((v, i) => {
+          if (typeof v === 'number' && isFinite(v)) {
+            const x = ((i / Math.max(1, pts.length - 1)) * (W - 4) + 2).toFixed(1);
+            const y = (H - 4 - ((v - lo) / span) * (H - 8)).toFixed(1);
+            d += (pen ? 'L' : 'M') + x + ',' + y + ' ';
+            pen = true;
+          } else { pen = false; }
+        });
+        svgHtml = `<svg viewBox="0 0 ${W} ${H}" style="width:100%; height:44px; display:block; margin-top:6px; background:var(--card); border:1px solid var(--line); border-radius:8px;">
+          <path d="${d.trim()}" fill="none" stroke="#1b5e46" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`;
+      }
+      const isVoiced = (p.f0_median_hz && p.voiced_ratio >= 0.20);
+      const f0Str = isVoiced ? `${Math.round(p.f0_median_hz)} Hz` : '—';
+      const swingStr = isVoiced ? `${Number(p.f0_range_st||0).toFixed(1)} st` : '—';
+      el.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent); margin-bottom:6px;">
+          <span>Voice Pitch &amp; Rhythm (0B DSP)</span>
+          <span style="color:var(--muted); font-weight:600; text-transform:none;">${esc(p.pitch_band)}</span>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px; text-align:center; font-size:11px;">
+          <div style="background:var(--card); border:1px solid var(--line); border-radius:8px; padding:5px 4px;"><b style="display:block; font-size:14px; color:var(--ink);">${f0Str}</b><span style="color:var(--muted);">Pitch (F0)</span></div>
+          <div style="background:var(--card); border:1px solid var(--line); border-radius:8px; padding:5px 4px;"><b style="display:block; font-size:14px; color:var(--ink);">${swingStr}</b><span style="color:var(--muted);">Swing</span></div>
+          <div style="background:var(--card); border:1px solid var(--line); border-radius:8px; padding:5px 4px;"><b style="display:block; font-size:14px; color:var(--ink);">${Number(p.burst_rate_hz||0).toFixed(1)}/s</b><span style="color:var(--muted);">Bursts</span></div>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:10.5px; color:var(--muted); margin-top:6px;">
+          <span>Energy: <b style="color:var(--ink-2);">${esc(p.dynamics_label)}</b> (${Number(p.dynamic_range_db||0).toFixed(1)} dB)</span>
+          <span>Voiced: <b style="color:var(--ink-2);">${Math.round((p.voiced_ratio||0)*100)}%</b></span>
+        </div>
+        ${svgHtml}`;
+      el.style.display = 'block';
+    }
+    function renderSpeechAndEmotion(sp, em) {
+      const spEl = document.getElementById('heroSpeech');
+      const emEl = document.getElementById('heroEmotion');
+      if (activeFocus !== 'humans' || !sp) {
+        spEl.style.display = 'none'; spEl.innerHTML = '';
+      } else {
+        const langStr = sp.language ? `${sp.language.toUpperCase()} (${Math.round((sp.language_prob||0)*100)}%)` : '—';
+        let body = '';
+        if (sp.status === 'ok') body = `<div style="font-size:14px; font-weight:600; color:var(--ink); line-height:1.4;">&ldquo;${esc(sp.text)}&rdquo;</div>`;
+        else if (sp.status === 'non_speech') body = `<div style="font-size:12px; color:var(--muted);">No clear speech detected — skipped transcription.</div>`;
+        else if (sp.status === 'uncertain') body = `<div style="font-size:12px; color:var(--muted);">Low-confidence or silent speech — stayed blank.</div>`;
+        else if (sp.status === 'error') body = `<div style="font-size:12px; color:var(--muted);">Speech transcription error — skipped.</div>`;
+        else body = `<div style="font-size:12px; color:var(--muted);">Speech transcription unavailable.</div>`;
+        spEl.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent); margin-bottom:5px;">
+          <span>Language &amp; Transcript (Whisper)</span>
+          <span style="color:var(--muted); font-weight:600;">${esc(langStr)}</span>
+        </div>${body}`;
+        spEl.style.display = 'block';
+      }
+      if (activeFocus !== 'humans' || !em) {
+        emEl.style.display = 'none'; emEl.innerHTML = '';
+      } else {
+        const bars = (em.scores || []).map(s => {
+          const pct = Math.round((s.prob || 0) * 100);
+          return `<div class="grp-row" style="gap:2px;">
+            <div class="grp-head" style="font-size:11px;"><span>${esc(s.label)}</span><b>${pct}%</b></div>
+            <div class="bar" style="height:6px;"><div style="width:${Math.min(100, pct)}%; background:${pct >= 60 ? '#1b5e46' : '#c68600'};"></div></div>
+          </div>`;
+        }).join('');
+        emEl.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent); margin-bottom:5px;">
+          <span>Vocal Tone Cues (SER)</span>
+          <span style="color:${em.status==='ok'?'var(--ink)':'var(--muted)'}; font-weight:600; text-transform:none;">${esc(em.label)}</span>
+        </div>
+        ${bars ? `<div style="display:flex; flex-direction:column; gap:5px;">${bars}</div>` : ''}
+        <div style="font-size:10px; color:var(--subtle); margin-top:6px;">Trained on acted adult speech (IEMOCAP) — vocal cues only, never mind-reading.</div>`;
+        emEl.style.display = 'block';
+      }
+    }
+    function setHero(mode, tag, title, sub, ast, prosody, speech, emotion) {
       const h = document.getElementById('hero');
       h.className = `hero ${mode}`;
       document.getElementById('heroTag').textContent = tag;
       document.getElementById('heroTitle').textContent = title;
       document.getElementById('heroSub').textContent = sub;
       document.getElementById('heroCap').style.display = 'none';
+      renderSpeechAndEmotion(speech, emotion);
+      renderProsody(prosody);
       renderAstExtras(ast);
     }
     function safeHttps(u) {
@@ -565,6 +650,8 @@
       else { ctEl.style.display = 'none'; }
       const cap = document.getElementById('heroCap');
       if (d.caption && d.caption !== d.species) { cap.textContent = d.caption; cap.style.display = 'block'; } else { cap.style.display = 'none'; }
+      renderSpeechAndEmotion(null, null);
+      renderProsody(null);
       renderAstExtras(d.ast);
     }
     function f32ToB64(arr) {
@@ -624,15 +711,22 @@
     function updateMeters(dsp) {
       const snr = Math.max(0, dsp.snr_db || 0), pk = Math.max(1, dsp.peak_ratio || 1);
       const minPk = Number(document.getElementById('minPk').value);
-      const logPct = Math.min(100, Math.max(0, (Math.log10(pk) / 5.0) * 100));
       document.getElementById('snrVal').textContent = `+${snr.toFixed(0)} dB`;
-      document.getElementById('tonalVal').textContent = pk >= 1000 ? `${(pk/1000).toFixed(1)}k×` : `${Math.round(pk)}×`;
       const sb = document.getElementById('snrBar');
       sb.style.width = `${Math.min(100, (snr / 24) * 100)}%`;
       sb.style.background = snr >= Number(document.getElementById('minSnr').value) ? '#1b5e46' : '#c68600';
       const tb = document.getElementById('tonalBar');
-      tb.style.width = `${logPct}%`;
-      tb.style.background = pk >= minPk ? '#1b5e46' : '#c68600';
+      if (activeFocus === 'animals') {
+        const logPct = Math.min(100, Math.max(0, (Math.log10(pk) / 5.0) * 100));
+        document.getElementById('tonalVal').textContent = pk >= 1000 ? `${(pk/1000).toFixed(1)}k×` : `${Math.round(pk)}×`;
+        tb.style.width = `${logPct}%`;
+        tb.style.background = pk >= minPk ? '#1b5e46' : '#c68600';
+      } else {
+        const clarityPct = Math.round(Math.max(0, Math.min(1, dsp.tonality || 0)) * 100);
+        document.getElementById('tonalVal').textContent = `${clarityPct}%`;
+        tb.style.width = `${clarityPct}%`;
+        tb.style.background = clarityPct >= 60 ? '#1b5e46' : '#c68600';
+      }
       document.getElementById('liveHz').textContent = dsp.peak_hz ? `Peak ${Math.round(dsp.peak_hz)} Hz` : 'Listening…';
     }
 
@@ -715,6 +809,7 @@
       }
       inFlight = true;
       const reqFocus = activeFocus;
+      const reqGen = focusGen;
       setStatus('Checking…', 'busy');
       try {
         const res = await fetch('/analyze', {
@@ -734,7 +829,7 @@
         if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
         const d = await res.json();
         // Drop stale response if user switched tabs while request was in flight!
-        if (reqFocus !== activeFocus || (d.focus && d.focus !== activeFocus)) {
+        if (reqGen !== focusGen || reqFocus !== activeFocus || (d.focus && d.focus !== activeFocus)) {
           inFlight = false;
           if (running) setStatus('Listening', 'listen');
           return;
@@ -749,7 +844,7 @@
           const isCry = d.ast && d.ast.category === 'Crying / Distress';
           setHero(isPlay ? 'found' : (isCry ? 'noise' : ''), `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
         } else if (reqFocus === 'humans') {
-          setHero('', `Humans · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'Raw AudioSet-527 sound clues (shows speech, laughter, music & animal-like sounds together).', d.ast);
+          setHero('', `Humans · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'AudioSet-527 + Whisper (90+ langs) + gated vocal tone + 0B pitch/rhythm.', d.ast, d.prosody, d.speech, d.emotion);
         } else if (d.detected) {
           setHeroAnimal(d);
         } else {
@@ -828,7 +923,7 @@
     document.getElementById('minConf').addEventListener('input', e => document.getElementById('confGateVal').textContent = `${e.target.value}%`);
     document.getElementById('hpFilter').addEventListener('change', e => { if (hpNode) hpNode.frequency.value = e.target.checked ? 400 : 20; });
     document.getElementById('btnReset').addEventListener('click', async () => {
-      await fetch('/reset_callers', { method: 'POST' });
+      await fetch('/reset_callers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId }) });
       setHero('', 'Recalibrated', 'Wind floor reset', 'Next chunk will re-measure your ambient noise level.');
     });
 
@@ -853,18 +948,32 @@
       }
       if (which !== activeFocus) {
         activeFocus = which;
+        focusGen++;
         history.length = 0;
         renderFeed();
       }
       const ctaLabel = running ? 'Listening live…' : 'Tap Start Listening';
       const noteEl = document.getElementById('modeNote');
+      const stepsEl = document.getElementById('modeSteps');
+      const feedTitle = document.getElementById('feedTitle');
+      const m1 = document.getElementById('meter1Lbl');
+      const m2 = document.getElementById('meter2Lbl');
       if (which === 'babies') {
+        m1.textContent = 'Level vs Room'; m2.textContent = 'Clarity';
+        feedTitle.textContent = 'Recent Baby Cues';
+        stepsEl.innerHTML = `<div class="step"><b>1. Edge Gate</b><span>93 KB WASM skips silence</span></div><div class="step"><b>2. AudioSet-527</b><span>15 ms cry vs playful cues</span></div><div class="step"><b>3. Honest View</b><span>Raw scores, never mind-reading</span></div>`;
         setHero('', running ? 'Babies · Listening' : 'Babies Mode Ready', ctaLabel, 'Tracks Playful / Babbling, Crying / Distress, Breath, and Speech separately (15 ms AudioSet-527 — never runs bird models).');
         noteEl.innerHTML = '<b>Babies mode (honest assistive view):</b> Shows separate raw scores for playful sounds vs crying — <b>not</b> medical diagnosis and <b>not</b> 5-word Dunstan myths. Always check on the baby directly.';
       } else if (which === 'humans') {
-        setHero('', running ? 'Humans · Listening' : 'Humans Mode Ready', ctaLabel, 'Shows live raw scores for Speech, Laughter, Whistling, Singing, Music, and Animal-like sounds (zero bird hallucination).');
-        noteEl.innerHTML = '<b>Humans mode:</b> Try talking, whistling, laughing, or making a cat/dog sound — you see the exact top raw AudioSet-527 scores side by side without claiming who made the sound.';
+        m1.textContent = 'Level vs Room'; m2.textContent = 'Clarity';
+        feedTitle.textContent = 'Recent Human Cues';
+        stepsEl.innerHTML = `<div class="step"><b>1. Edge + Tags</b><span>WASM gate + AudioSet-527</span></div><div class="step"><b>2. Speech</b><span>Whisper Tamil / English / 90+</span></div><div class="step"><b>3. Pitch &amp; Tone</b><span>0B F0 + gated tone cues</span></div>`;
+        setHero('', running ? 'Humans · Listening' : 'Humans Mode Ready', ctaLabel, 'Measures voice pitch & rhythm (0B), detects language & transcript (Whisper), and shows honest tone cues only on clear speech.');
+        noteEl.innerHTML = '<b>Humans mode:</b> Whisper &amp; vocal tone run only when clear speech is detected (never on wind, babies, or animals). Tone scores come from acted adult speech and say <b>Uncertain</b> when scores are close.';
       } else {
+        m1.textContent = 'Sound vs Wind'; m2.textContent = 'Peak vs Noise';
+        feedTitle.textContent = 'Detected Calls';
+        stepsEl.innerHTML = `<div class="step"><b>1. Filter Wind</b><span>0B gate drops flat noise</span></div><div class="step"><b>2. Identify</b><span>Species + call type + photo</span></div><div class="step"><b>3. Save Calls</b><span>Clean .wav dataset only</span></div>`;
         setHero('', running ? 'Animals · Listening' : 'Animals Mode Ready', ctaLabel, 'Checks your mic every 4s. Filters wind & silence before NatureLM-audio runs, then shows species photo, call type, and caption.');
         noteEl.innerHTML = '<b>Animals mode:</b> Uses <b>0B wind gate + NatureLM-audio + 80% weakest-token gate</b> — never hijacked as &ldquo;baby&rdquo; or &ldquo;imitation&rdquo;. Switch to <b>Babies</b> or <b>Humans</b> above for dedicated 15&nbsp;ms AudioSet-527 tracking.';
       }

@@ -22,9 +22,12 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import time
 import urllib.request
 from typing import Any
+
+_CLIP_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 # Byte-static system prompt shared across every agent for maximum KV prefix reuse
 SYSTEM_PROMPT = (
@@ -48,26 +51,34 @@ def _http_json(url: str, *, method: str = "GET", payload: dict | None = None, he
 
 def call_audio_queue(
     audio_url: str,
-    clip_id: str,
+    clip_id: str | None,
     caller_id: str,
     *,
+    pcm_f32_b64: str | None = None,
+    sample_rate: int = 16000,
     focus: str = "animals",
     agent_key: str = "",
+    idem_tag: str = "",
     timeout_s: float = 45.0,
 ) -> dict[str, Any]:
     hdrs = {"X-Caller-Id": caller_id}
     if agent_key:
         hdrs["X-Clover-Key"] = agent_key
+    body: dict[str, Any] = {
+        "focus": focus,
+        "priority": 1,
+        "idempotency_key": f"{caller_id}:{idem_tag or clip_id}:{focus}",
+        "timeout_ms": int(timeout_s * 1000),
+    }
+    if pcm_f32_b64 is not None:
+        body["pcm_f32_b64"] = pcm_f32_b64
+        body["sample_rate"] = sample_rate
+    else:
+        body["clip_id"] = clip_id
     sub = _http_json(
         f"{audio_url.rstrip('/')}/v1/jobs",
         method="POST",
-        payload={
-            "clip_id": clip_id,
-            "focus": focus,
-            "priority": 1,
-            "idempotency_key": f"{caller_id}:{clip_id}:{focus}",
-            "timeout_ms": int(timeout_s * 1000),
-        },
+        payload=body,
         headers=hdrs,
         timeout=15,
     )
@@ -81,7 +92,7 @@ def call_audio_queue(
     raise TimeoutError(f"Audio job {jid} timed out after {timeout_s}s")
 
 
-def call_qwen4(qwen_url: str, session_id: str, user_text: str, *, max_tokens: int = 180, temperature: float = 0.0) -> dict[str, Any]:
+def call_qwen4(qwen_url: str, session_id: str, user_text: str, *, max_tokens: int = 260, temperature: float = 0.0) -> dict[str, Any]:
     return _http_json(
         qwen_url,
         method="POST",
@@ -98,16 +109,61 @@ def call_qwen4(qwen_url: str, session_id: str, user_text: str, *, max_tokens: in
     )
 
 
+def _wav_to_b64_f32(path: str) -> tuple[str, int]:
+    import base64, struct, wave
+    try:
+        import soundfile as sf
+        import numpy as np
+        y, sr = sf.read(path, dtype="float32", always_2d=True)
+        mono = y.mean(axis=1).astype(np.float32)
+        if mono.size > sr * 25:
+            mono = mono[: sr * 25]
+        return base64.b64encode(mono.tobytes()).decode("ascii"), int(sr)
+    except ImportError:
+        pass
+    with wave.open(path, "rb") as wf:
+        sr = wf.getframerate()
+        nch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        raw = wf.readframes(wf.getnframes())
+    if sw == 2:
+        vals = struct.unpack(f"<{len(raw)//2}h", raw)
+        if nch > 1:
+            mono_vals = [sum(vals[i : i + nch]) / (nch * 32768.0) for i in range(0, len(vals) - nch + 1, nch)]
+        else:
+            mono_vals = [v / 32768.0 for v in vals]
+    elif sw == 4:
+        vals = struct.unpack(f"<{len(raw)//4}i", raw)
+        if nch > 1:
+            mono_vals = [sum(vals[i : i + nch]) / (nch * 2147483648.0) for i in range(0, len(vals) - nch + 1, nch)]
+        else:
+            mono_vals = [v / 2147483648.0 for v in vals]
+    else:
+        raise ValueError(f"Unsupported sample width: {sw}")
+    if len(mono_vals) > sr * 25:
+        mono_vals = mono_vals[: sr * 25]
+    f32 = struct.pack(f"<{len(mono_vals)}f", *mono_vals)
+    return base64.b64encode(f32).decode("ascii"), sr
+
+
 def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Namespace) -> dict[str, Any]:
+    opaque_id = f"clip_{agent_idx + 1:03d}"
     caller_id = f"qwen4-agent-{agent_idx:02d}"
-    session_id = f"audio-triage-{agent_idx:02d}-{clip_id}"
+    session_id = f"audio-triage-{agent_idx:02d}-{opaque_id}"
     t0 = time.perf_counter()
 
-    # Step 1: Call Node A (queued NatureLM + AST organ)
-    job = call_audio_queue(args.audio_url, clip_id, caller_id, focus=focus, agent_key=args.agent_key)
+    # Step 1: Call Node A (queued NatureLM + AST organ) — opaque ID prevents label leakage
+    if args.wav_dir:
+        if not _CLIP_ID_RE.match(clip_id):
+            raise ValueError(f"Invalid clip_id for --wav-dir: {clip_id!r}")
+        wav_path = os.path.join(args.wav_dir, f"{clip_id}.wav")
+        pcm_b64, sr = _wav_to_b64_f32(wav_path)
+        job = call_audio_queue(args.audio_url, None, caller_id, pcm_f32_b64=pcm_b64, sample_rate=sr, focus=focus, agent_key=args.agent_key, idem_tag=opaque_id)
+    else:
+        job = call_audio_queue(args.audio_url, clip_id, caller_id, focus=focus, agent_key=args.agent_key, idem_tag=opaque_id)
     res = job.get("result") or {}
     evidence = {
-        "clip_id": clip_id,
+        "clip_id": opaque_id,
         "focus": focus,
         "decision": res.get("decision"),
         "abstain_reason": res.get("abstain_reason"),
@@ -121,7 +177,7 @@ def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Names
 
     # Step 2: Call Node B (Qwen4-35B-HG4 reasoning organ with isolated X-HG4-Session!)
     prompt = f"Triage this queued audio tool result strictly from the JSON evidence:\n{json.dumps(evidence)}"
-    llm = call_qwen4(args.qwen_url, session_id, prompt)
+    llm = call_qwen4(args.qwen_url, session_id, prompt, max_tokens=args.max_tokens)
     content = ""
     choices = llm.get("choices") or []
     if choices:
@@ -131,6 +187,7 @@ def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Names
     return {
         "agent": caller_id,
         "session_id": session_id,
+        "opaque_id": opaque_id,
         "clip_id": clip_id,
         "audio_status": job.get("status"),
         "audio_decision": evidence["decision"],
@@ -148,8 +205,11 @@ def main():
     ap.add_argument("--audio-url", default=os.environ.get("AUDIO_URL", "http://127.0.0.1:8080"))
     ap.add_argument("--agent-key", default=os.environ.get("CLOVER_AGENT_KEY", ""))
     ap.add_argument("--clips", default="house_crow,green_treefrog,lazuli_bunting,jazz_music,wind_gust")
+    ap.add_argument("--wav-dir", default="")
     ap.add_argument("--focus", default="animals")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--max-tokens", type=int, default=260)
+    ap.add_argument("--out-json", default="")
     args = ap.parse_args()
 
     clips = [c.strip() for c in args.clips.split(",") if c.strip()]
@@ -158,9 +218,13 @@ def main():
         futs = [ex.submit(run_one_agent, i, cid, args.focus, args) for i, cid in enumerate(clips)]
         rows = [f.result() for f in futs]
 
-    print(f"\n=== QWEN4 <-> NATURELM BRIDGE ({len(rows)} agents, {time.perf_counter()-t0:.2f}s wall) ===")
+    if args.out_json:
+        with open(args.out_json, "w", encoding="utf-8") as f:
+            json.dump({"wall_s": round(time.perf_counter() - t0, 2), "rows": rows}, f, indent=2)
+
+    print(f"\n=== QWEN4 <-> NATURELM BRIDGE ({len(rows)} agents, workers={args.workers}, {time.perf_counter()-t0:.2f}s wall) ===")
     for r in rows:
-        print(f"[{r['agent']}] {r['clip_id']:16s} | audio={r['audio_decision']:10s} label={str(r['audio_label']):22s} | wall={r['wall_ms']:6.0f}ms | tok/s={r['hg4_metrics'].get('decode_tok_s')}")
+        print(f"[{r['agent']}] {r['opaque_id']} ({r['clip_id']:20s}) | audio={str(r['audio_decision']):10s} label={str(r['audio_label']):22s} | slot={r['hg4_metrics'].get('slot_id')} hit={r['hg4_metrics'].get('prefix_hit')} tok/s={r['hg4_metrics'].get('decode_tok_s')} | wall={r['wall_ms']:6.0f}ms")
         print(f"   QWEN4: {r['qwen_reply']}")
 
 

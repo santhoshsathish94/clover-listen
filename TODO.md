@@ -25,11 +25,8 @@
 - [x] Build & unit-test `audio_queue.py` (`6/6` pass in `0.326 s`: partitioned `P0`/`P1`, `K=3` fairness, `P0` coalescing, `idempotency_key`, caller isolation, deadline expiry, terminal-only eviction)
 - [x] Run `N = 1` + `N = 10` concurrency pilot on Node A (`NatureLM + AST` queue: `11/11`, `0` err, `17,074.8 MiB` peak) and live `Qwen4-35B-HG4` on Node B (`22,704 MiB`, `slots=4`, `READY in 12 s`)
 - [x] Verify live two-GPU **`Qwen4` ↔ queued `NatureLM + AST`** E2E (`8/8` clips, `23.53 s`, `78.6–81.9 tok/s`, `7/8` prefix hit, `0` errors; `Qwen4` even caught `cat_meow` wild-species overreach!)
-- [ ] Next cleanup in `agent_bridge.py`: raise `max_tokens` to `260`, use opaque `clip_id`s (no label leakage), and exercise all 4 concurrent `Qwen4` slots
-- [ ] Optional: `Humans` tab specialist cycles (`H1` `0B` pitch/prosody, `H2` `faster-whisper` Tamil/English, `H3` speech emotion)
-- [ ] Optional: embed Clover's `99 KB` **in-browser RGB + 16 kHz audio WASM** organ as a sub-`10 ms` client-side edge gate ahead of server inference
-- [ ] Cleanup when done testing: remove `listen.cloverframework.com` ingress rule (or point it to a static "GPU sleeping — self-host here" notice page) + stop rented RTX 3090 (`$0.20/hr`)
-- [ ] Optional: add **regional/city GPS species prior** (e.g. India / Chennai) so European birds stop leaking into urban detections
-- [ ] Optional: add WebSocket + VAD trigger for sub-second response instead of fixed `4s` HTTP chunks
-- [ ] Optional: record real backyard wildlife clips → run **blind unobstructed acoustic geometry** (Cluster + `A → B` turn structure)
-- [ ] Cleanup when done testing: remove `listen.cloverframework.com` ingress rule + stop rented RTX 3090 (`$0.20/hr`)
+- [x] Fix `agent_bridge.py`: `max_tokens=260`, opaque `clip_001` IDs (no label leakage), `int32`/stereo downmixing, `--wav-dir` PCM upload, and exercise all 4 concurrent `Qwen4` slots (`13/13` valid JSON, `12/13` prefix hits, `0/7` FP, `0/6` wrong species)
+- [x] `Humans` tab specialist cycles (`H1` `0B` Boersma pitch/rhythm DSP `6/6` tests, `H2` `faster-whisper-small` multilingual, `H3` gated `SUPERB wav2vec2` tone cues + `clover-reviewer` fixes; `8/8` live HTTPS zero leaks)
+- [x] Embed Clover's `93 KB` **in-browser WASM** organ (`static/clover-gates.wasm`) as client-side edge gate ahead of server inference (`HTTP 200`, `91 KB · loaded in 911.0 ms`, `0` console errors)
+- [ ] Optional: benchmark `H2` (`faster-whisper`) on a real multi-word spoken Tamil sentence recording
+- [ ] Cleanup when done testing: remove `listen.cloverframework.com` ingress rule (or point it to `offline.html`) + stop rented GPUs
