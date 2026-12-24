@@ -207,6 +207,27 @@
     }
     .chip.active { background: var(--accent); color: #fffefb; border-color: var(--accent); }
 
+    /* Try a real sample row (below Start Listening) */
+    .demo-card { padding: 11px 13px; border-radius: 14px; }
+    .demo-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
+    }
+    .demo-title {
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--accent);
+    }
+    .demo-note { font-size: 11px; color: var(--subtle); }
+    .demo-card .chips { margin-bottom: 0; gap: 6px; }
+    .demo-pill {
+      padding: 6px 11px; font-size: 12px; touch-action: manipulation;
+      max-width: 100%; transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .demo-pill:hover { border-color: var(--accent-line); background: var(--accent-tint); }
+    .demo-pill.active:hover { background: var(--accent-hover); color: #fffefb; border-color: var(--accent-hover); }
+    .demo-pill:disabled { opacity: 0.6; cursor: wait; }
+    #demoAud { margin-top: 9px; height: 36px; }
+
     /* Scoreboard & Comparison */
     .score-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
     .score-box { background: var(--soft); border: 1px solid var(--line); border-radius: 12px; padding: 9px 6px; }
@@ -335,6 +356,15 @@
         <span id="btnIcon">●</span>
         <span id="btnLabel">Start Listening</span>
       </button>
+
+      <div id="demoCard" class="card demo-card hidden">
+        <div class="demo-head">
+          <span class="demo-title">Try a real sample</span>
+          <span id="demoNote" class="demo-note">Runs through live pipeline</span>
+        </div>
+        <div id="demoChips" class="chips"></div>
+        <audio id="demoAud" controls preload="none" playsinline class="hidden"></audio>
+      </div>
 
       <div class="card">
         <div class="meter-grid">
@@ -579,7 +609,7 @@
       const swingStr = isVoiced ? `${Number(p.f0_range_st||0).toFixed(1)} st` : '—';
       el.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent); margin-bottom:6px;">
-          <span>Voice Pitch &amp; Rhythm (0B DSP)</span>
+          <span>Voice Pitch &amp; Rhythm (Local DSP)</span>
           <span style="color:var(--muted); font-weight:600; text-transform:none;">${esc(p.pitch_band)}</span>
         </div>
         <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px; text-align:center; font-size:11px;">
@@ -628,7 +658,7 @@
           <span style="color:${em.status==='ok'?'var(--ink)':'var(--muted)'}; font-weight:600; text-transform:none;">${esc(em.label)}</span>
         </div>
         ${bars ? `<div style="display:flex; flex-direction:column; gap:5px;">${bars}</div>` : ''}
-        <div style="font-size:10px; color:var(--subtle); margin-top:6px;">Trained on acted adult speech (IEMOCAP) — vocal cues only, never mind-reading.</div>`;
+        <div style="font-size:10px; color:var(--subtle); margin-top:6px;">English-trained on acted adult speech (IEMOCAP) — loud chanting or other languages can skew tone cues; never mind-reading.</div>`;
         emEl.style.display = 'block';
       }
     }
@@ -808,7 +838,8 @@
     }
 
     initCloverWasm();
-    let activeAbort = null;
+    let activeAbort = null, chunkReqId = 0, activeIsSample = false;
+    let demoCatalog = null, demoBlobUrl = null, demoGen = 0;
 
     function showErr(id, msg) {
       const el = document.getElementById(id);
@@ -817,26 +848,239 @@
       else { el.textContent = ''; el.classList.remove('show'); }
     }
 
-    async function sendChunk(f32_16k) {
-      if (inFlight) return;
-      const edge = runCloverWasmEdge(f32_16k);
-      // Conservative silence skip (~-54 dB peak) so distant calls and soft whispers still pass!
-      let peakAbs = 0;
-      for (let i = 0; i < f32_16k.length; i++) { const a = Math.abs(f32_16k[i]); if (a > peakAbs) peakAbs = a; }
-      if (edge && peakAbs < 0.002 && edge.rms < 0.0015) {
-        if (running) setStatus('Listening', 'listen');
+    function setIdleStatus() {
+      if (running) setStatus('Listening', 'listen');
+      else setStatus('Ready', 'ready');
+    }
+
+    function clearDemoPlayer() {
+      demoGen++;
+      if (activeIsSample && activeAbort) {
+        try { activeAbort.abort(); } catch {}
+        activeAbort = null;
+        inFlight = false;
+        activeIsSample = false;
+        chunkReqId++;
+        setIdleStatus();
+      }
+      const aud = document.getElementById('demoAud');
+      if (aud) {
+        try { aud.pause(); } catch {}
+        aud.removeAttribute('src');
+        aud.load();
+        aud.classList.add('hidden');
+      }
+      if (demoBlobUrl) {
+        try { URL.revokeObjectURL(demoBlobUrl); } catch {}
+        demoBlobUrl = null;
+      }
+      document.querySelectorAll('#demoChips .demo-pill.active').forEach(el => el.classList.remove('active'));
+      const note = document.getElementById('demoNote');
+      if (note) note.textContent = 'Runs through live pipeline';
+    }
+
+    function renderDemoPills(focus) {
+      const card = document.getElementById('demoCard');
+      const box = document.getElementById('demoChips');
+      if (!card || !box) return;
+      const items = (demoCatalog && Array.isArray(demoCatalog[focus])) ? demoCatalog[focus] : [];
+      if (!items.length) {
+        card.classList.add('hidden');
+        box.innerHTML = '';
         return;
       }
+      box.innerHTML = items.map(item =>
+        `<button class="chip demo-pill" type="button" data-demo-id="${esc(item.id)}">${esc(item.label)}</button>`
+      ).join('');
+      box.querySelectorAll('.demo-pill').forEach(btn => {
+        btn.addEventListener('click', () => playDemoSample(btn.dataset.demoId, btn));
+      });
+      card.classList.remove('hidden');
+    }
+
+    async function loadDemoCatalog() {
+      try {
+        const r = await fetch('/api/demo_clips');
+        if (!r.ok) return;
+        demoCatalog = await r.json();
+        if (['animals', 'babies', 'humans'].includes(activeFocus)) {
+          renderDemoPills(activeFocus);
+        }
+      } catch {
+        // Hide quietly if demo catalog is unavailable
+      }
+    }
+
+    // Pure-JS RIFF/WAVE PCM parser fallback (handles 8/16/24/32-bit PCM, 32-bit float, extensible)
+    function parseWavPcmToMono(arrBuf) {
+      if (!arrBuf || arrBuf.byteLength < 44) return null;
+      const dv = new DataView(arrBuf);
+      const readTag = off => String.fromCharCode(dv.getUint8(off), dv.getUint8(off + 1), dv.getUint8(off + 2), dv.getUint8(off + 3));
+      if (readTag(0) !== 'RIFF' || readTag(8) !== 'WAVE') return null;
+      let fmt = null, dataOff = -1, dataLen = 0, off = 12;
+      while (off + 8 <= dv.byteLength) {
+        const id = readTag(off);
+        const sz = dv.getUint32(off + 4, true);
+        const body = off + 8;
+        if (body > dv.byteLength) break;
+        if (id === 'fmt ' && sz >= 16 && body + 16 <= dv.byteLength) {
+          let code = dv.getUint16(body, true);
+          const channels = dv.getUint16(body + 2, true);
+          const sampleRate = dv.getUint32(body + 4, true);
+          const bitsPerSample = dv.getUint16(body + 14, true);
+          if (code === 65534 && sz >= 40 && body + 26 <= dv.byteLength) {
+            code = dv.getUint16(body + 24, true);
+          }
+          fmt = { code, channels, sampleRate, bitsPerSample };
+        } else if (id === 'data') {
+          dataOff = body;
+          dataLen = Math.min(sz, dv.byteLength - body);
+          if (fmt) break;
+        }
+        off = body + sz + (sz % 2);
+      }
+      if (!fmt || dataOff < 0 || fmt.channels < 1 || fmt.sampleRate < 1000) return null;
+      const bytesPerSample = fmt.bitsPerSample / 8;
+      if (![1, 2, 3, 4].includes(bytesPerSample)) return null;
+      const frameBytes = bytesPerSample * fmt.channels;
+      const nFrames = Math.floor(dataLen / frameBytes);
+      if (nFrames <= 0) return null;
+      const out = new Float32Array(nFrames);
+      const isFloat = fmt.code === 3 && fmt.bitsPerSample === 32;
+      if (fmt.code !== 1 && !isFloat) return null;
+      for (let i = 0; i < nFrames; i++) {
+        let sum = 0;
+        const base = dataOff + i * frameBytes;
+        for (let c = 0; c < fmt.channels; c++) {
+          const p = base + c * bytesPerSample;
+          let s = 0;
+          if (isFloat) {
+            s = dv.getFloat32(p, true);
+          } else if (fmt.bitsPerSample === 8) {
+            s = (dv.getUint8(p) - 128) / 128;
+          } else if (fmt.bitsPerSample === 16) {
+            s = dv.getInt16(p, true) / 32768;
+          } else if (fmt.bitsPerSample === 24) {
+            let v = dv.getUint8(p) | (dv.getUint8(p + 1) << 8) | (dv.getUint8(p + 2) << 16);
+            if (v & 0x800000) v |= 0xff000000;
+            s = v / 8388608;
+          } else {
+            s = dv.getInt32(p, true) / 2147483648;
+          }
+          sum += Number.isFinite(s) ? s : 0;
+        }
+        out[i] = Math.max(-1, Math.min(1, sum / fmt.channels));
+      }
+      return { samples: out, sampleRate: fmt.sampleRate };
+    }
+
+    async function decodeSampleTo16k(arrBuf) {
+      let ctx = null;
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) {
+          ctx = new Ctx();
+          if (ctx.state === 'suspended') {
+            await Promise.race([ctx.resume().catch(() => {}), new Promise(res => setTimeout(res, 150))]);
+          }
+          if (ctx.state === 'running') {
+            const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+            const ch0 = decoded.getChannelData(0);
+            let mono = ch0;
+            if (decoded.numberOfChannels > 1) {
+              mono = new Float32Array(ch0.length);
+              for (let c = 0; c < decoded.numberOfChannels; c++) {
+                const ch = decoded.getChannelData(c);
+                for (let i = 0; i < ch.length; i++) mono[i] += ch[i];
+              }
+              const inv = 1 / decoded.numberOfChannels;
+              for (let i = 0; i < mono.length; i++) mono[i] *= inv;
+            }
+            return downsample16k(mono, decoded.sampleRate);
+          }
+        }
+      } catch {
+        // Fall through to pure-JS WAV parser
+      } finally {
+        if (ctx) { try { ctx.close().catch(() => {}); } catch {} }
+      }
+      const parsed = parseWavPcmToMono(arrBuf);
+      if (parsed) return downsample16k(parsed.samples, parsed.sampleRate);
+      throw new Error('Could not decode sample audio in this browser.');
+    }
+
+    async function playDemoSample(demoId, btn) {
+      if (running) stop();
+      clearDemoPlayer();
+      window._lastHumanSpeech = null;
+      const myDemoGen = demoGen;
+      const myFocusGen = focusGen;
+      const note = document.getElementById('demoNote');
+      const aud = document.getElementById('demoAud');
+      showErr('errBanner', '');
+      if (btn) btn.classList.add('active');
+      if (note) note.textContent = 'Loading sample…';
+      setStatus('Loading…', 'busy');
+      try {
+        const resp = await fetch(`/api/demo_audio/${encodeURIComponent(demoId)}`);
+        if (!resp.ok) throw new Error(`Sample unavailable (HTTP ${resp.status})`);
+        const arrBuf = await resp.arrayBuffer();
+        if (myDemoGen !== demoGen || myFocusGen !== focusGen) return;
+
+        const blob = new Blob([arrBuf], { type: 'audio/wav' });
+        demoBlobUrl = URL.createObjectURL(blob);
+        aud.src = demoBlobUrl;
+        aud.classList.remove('hidden');
+        aud.load();
+        aud.play().catch(() => {});
+
+        let f32_16k = await decodeSampleTo16k(arrBuf);
+        if (myDemoGen !== demoGen || myFocusGen !== focusGen) return;
+        const maxSamples = 16000 * 24;
+        if (f32_16k.length > maxSamples) f32_16k = f32_16k.subarray(0, maxSamples);
+
+        if (note) note.textContent = 'Running live analysis…';
+        const ok = await sendChunk(f32_16k, true);
+        if (myDemoGen === demoGen && myFocusGen === focusGen && note) {
+          note.textContent = ok ? 'Done · tap another anytime' : 'Could not analyze — tap to retry.';
+        }
+      } catch (e) {
+        if (myDemoGen === demoGen && myFocusGen === focusGen) {
+          if (btn) btn.classList.remove('active');
+          if (note) note.textContent = 'Sample failed — try again';
+          if (aud) aud.classList.add('hidden');
+          showErr('errBanner', String(e.message || e));
+          setIdleStatus();
+        }
+      }
+    }
+
+    async function sendChunk(f32_16k, isSample = false) {
+      if (inFlight) return false;
+      const edge = runCloverWasmEdge(f32_16k);
+      // Conservative silence skip (~-54 dB peak) so distant calls and soft whispers still pass!
+      if (!isSample) {
+        let peakAbs = 0;
+        for (let i = 0; i < f32_16k.length; i++) { const a = Math.abs(f32_16k[i]); if (a > peakAbs) peakAbs = a; }
+        if (edge && peakAbs < 0.002 && edge.rms < 0.0015) {
+          setIdleStatus();
+          return false;
+        }
+      }
+      const myReqId = ++chunkReqId;
       inFlight = true;
+      activeIsSample = Boolean(isSample);
       const reqFocus = activeFocus;
       const reqGen = focusGen;
-      activeAbort = new AbortController();
+      const ctrl = new AbortController();
+      activeAbort = ctrl;
+      let ok = false;
       setStatus('Checking…', 'busy');
       showErr('errBanner', '');
       try {
         const res = await fetch('/analyze', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          signal: activeAbort.signal,
+          signal: ctrl.signal,
           body: JSON.stringify({
             focus: reqFocus,
             session_id: sessionId,
@@ -853,10 +1097,8 @@
           throw new Error(msg);
         }
         const d = await res.json();
-        if (reqGen !== focusGen || reqFocus !== activeFocus || (d.focus && d.focus !== activeFocus)) {
-          inFlight = false;
-          if (running) setStatus('Listening', 'listen');
-          return;
+        if (myReqId !== chunkReqId || reqGen !== focusGen || reqFocus !== activeFocus || (d.focus && d.focus !== activeFocus)) {
+          return false;
         }
         updateMeters(d.dsp);
         history.unshift(d);
@@ -887,17 +1129,24 @@
             setHero('noise', `Ignored · ${d.ts}`, 'No clear wildlife call', d.caption, d.ast);
           }
         }
+        ok = true;
       } catch (e) {
-        if (e.name !== 'AbortError' && reqFocus === activeFocus) {
+        if (e.name !== 'AbortError' && myReqId === chunkReqId && reqFocus === activeFocus) {
           showErr('errBanner', String(e.message || e));
         }
+      } finally {
+        if (myReqId === chunkReqId) {
+          activeAbort = null;
+          inFlight = false;
+          activeIsSample = false;
+          setIdleStatus();
+        }
       }
-      activeAbort = null;
-      inFlight = false;
-      if (running) setStatus('Listening', 'listen');
+      return ok;
     }
 
     async function start() {
+      clearDemoPlayer();
       showErr('errBanner', '');
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         showErr('errBanner', 'Microphone access requires HTTPS in a supported browser.');
@@ -958,7 +1207,11 @@
     }
     function stop() {
       running = false;
-      if (activeAbort) { try { activeAbort.abort(); } catch {} activeAbort = null; }
+      if (activeAbort) { try { activeAbort.abort(); } catch {} }
+      activeAbort = null;
+      inFlight = false;
+      activeIsSample = false;
+      chunkReqId++;
       if (rafId) cancelAnimationFrame(rafId);
       if (workNode) { workNode.disconnect(); workNode = null; }
       if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
@@ -1001,11 +1254,13 @@
       }
     }
     pollHealth();
+    loadDemoCatalog();
 
     // --- TEST LAB (1.3M+ Live iNaturalist + Upload + 13-Clip Quick Suite) ---
     let testSamples = [], selectedTaxon = 'any', scTotal = 0, scOk = 0, scUnsure = 0, scBad = 0;
 
     function switchTab(which) {
+      clearDemoPlayer();
       const isTest = which === 'test';
       ['Animals', 'Babies', 'Humans', 'Test'].forEach(name => {
         document.getElementById(`tab${name}`).classList.toggle('active', name.toLowerCase() === which);
@@ -1061,6 +1316,7 @@
         setHero('', running ? 'Animals · Listening' : 'Ready', ctaLabel, 'Checks your mic every 4s. Filters wind & silence locally before AI runs, then shows species photo, call type, and caption.');
         noteEl.innerHTML = '<b>Animals mode:</b> Uses local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. On-demand GPU demo; self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.';
       }
+      renderDemoPills(which);
     }
     document.getElementById('tabAnimals').addEventListener('click', () => switchTab('animals'));
     document.getElementById('tabBabies').addEventListener('click', () => switchTab('babies'));
