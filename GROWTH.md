@@ -234,3 +234,14 @@
   - **`9,677`-token needle-in-haystack test** (past old `8,192` wall!): exact reply **`CLOVER_CANOPY_9184`**, `slot_stride=16384`, `prefill_ms=8,028.5 ms`, `park_save_ms=43.0 ms` (`290 GiB` free Host RAM), `decode_tok_s=45.0 tok/s`.
   - Unlocked Node B `clover_agent_runner.py` to `SLOT_STRIDE=16384`, `SOFT_COMPACT_TOKENS=12800`, `HARD_BUDGET_TOKENS=15600`.
 - **Measured ceiling on `1×3090`:** `98,304` would consume another `~636 MiB` leaving only `~88 MiB` free (unsafe for CUDA scratch), so **`65,536` (`4×16K`, `2×32K`, or `1×64K` with sparse QSA kernel at `32K+`)** + Host-RAM parking + SQLite FTS5 `corrects`-graph is the real sweet spot.
+
+## Cycle 17: NVIDIA Structured Compaction, SWIFT 4-Agent Fan-Out & Full Visual Diagram (2026-12-24)
+- **Adopted from NVIDIA context-management research (via parallel Engineer A + `clover-reviewer`):**
+  - Replaced blind `- obs:` bullets in `clover_agent_runner.py` with deterministic `0B` **`_build_structured_handoff()`** (`files_read`, `files_edited`, `verified_ok`, `failed_attempts`, `turns.jsonl lines: N`), enforcing `MAX_DIGEST_CHARS=1800` and atomic call/response compaction (`keep_n += 1` if split inside `<tool_response`).
+  - Added bounded `O(k)` heap-based **`archive_recall(query)`** tool over `turns.jsonl` with non-dict JSONL guards (`null`/`[]`/`123`/`"str"`), zero caller-supplied paths, and `SLOT_STRIDE=16384` / `SOFT=12800` / `HARD=15600` env-configurable defaults.
+  - Verified on Node B: `py_compile` OK + **`test_structured_compaction.py` `8/8`** passing.
+- **Measured SWIFT-style 4-agent KV prefix fan-out (`CLOVER_QWEN4_CTX=65536`, `4 × 16,384`, `--memory-db` ON):**
+  - `WARM_PREFILL`: `1,939.3 ms` (`74.9 tok/s`, `slot=0`).
+  - **Simultaneous 4-agent fan-out (`7,723.1 ms` wall):** **`4/4` `prefix_hit=True`**, **`11.3–11.5 ms` Host-RAM KV/GDN restore**, **`batch_max=4`**, **`65.8 tok/s`** combined decode, **`4/4`** exact grounded JSON answers.
+  - **Key SWIFT insight discovered by measuring:** `hg4`'s `_sys_snaps` currently snapshots only the `system` prefix, so `agent_1/2/3` still re-prefilled the `user`-placed `SHARED_DOC` (`~1,070 ms` each). Moving shared read-only docs into `messages[0]` unlocks **`~11 ms`** full KV fan-out (`~90×` faster prefill).
+- **Interactive End-to-End Visual (parallel Engineer B):** Created sunlit Clover Botanical Light `clover_system_full_architecture.html` (`117 KB`, zero Mermaid/CDNs/dark mode, `K3_HITS=0`, `IP_HITS=0`, `SECRET_HITS=0`, `18` clickable nodes + animated layer switcher + embedded `64K` KV / `64` parked sessions map + NVIDIA & SWIFT comparison).
