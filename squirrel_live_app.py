@@ -65,6 +65,26 @@ TEST_CLIPS_DIR = Path(os.environ.get("TEST_CLIPS_DIR", str(Path(__file__).with_n
 TEST_TMP_DIR = TEST_CLIPS_DIR / "tmp"
 TEST_TMP_DIR.mkdir(parents=True, exist_ok=True)
 TEST_MANIFEST = TEST_CLIPS_DIR / "manifest.json"
+E2E_CLIPS_DIR = Path(os.environ.get("E2E_CLIPS_DIR", str(Path(__file__).with_name("e2e_clips"))))
+
+# Strict server-side allowlist for "Try a real sample" pills (subdir, filename, label, focus)
+DEMO_CLIPS: dict[str, tuple[str, str, str, str]] = {
+    # Animals
+    "crow": ("test_clips", "house_crow.wav", "House Crow", "animals"),
+    "frog": ("test_clips", "green_treefrog.wav", "Green Treefrog", "animals"),
+    "cat": ("test_clips", "cat_meow.wav", "Cat Meow", "animals"),
+    "wind": ("e2e_clips", "esc_wind.wav", "Wind (Blocked)", "animals"),
+    # Babies
+    "baby_cry": ("e2e_clips", "esc_baby_cry_2.wav", "Baby Cry", "babies"),
+    "baby_laugh": ("e2e_clips", "esc_laugh.wav", "Laugh", "babies"),
+    "baby_speech": ("e2e_clips", "human_speech.wav", "Adult Speech", "babies"),
+    # Humans
+    "en_speech": ("e2e_clips", "human_speech.wav", "English Speech", "humans"),
+    "singing": ("e2e_clips", "human_singing.wav", "Singing", "humans"),
+    "laugh": ("e2e_clips", "human_laugh.wav", "Laughter", "humans"),
+    "whistle": ("e2e_clips", "human_whistle.wav", "Whistle", "humans"),
+    "ta_speech": ("e2e_clips", "human_tamil_sentence.wav", "Tamil Chant", "humans"),
+}
 META_LOG = DATA_DIR / "clips.jsonl"
 UI_HTML = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
 
@@ -314,6 +334,26 @@ def _resolve_clip_path(clip_id: str) -> Path:
     cand = (TEST_CLIPS_DIR / f"{clip_id}.wav").resolve()
     if not cand.is_relative_to(root) or not cand.exists():
         raise HTTPException(404, "Clip not found")
+    return cand
+
+
+def _resolve_demo_path(demo_id: str) -> Path | None:
+    entry = DEMO_CLIPS.get(demo_id)
+    if entry is None:
+        return None
+    subdir, filename, _label, _focus = entry
+    if Path(filename).name != filename or not filename.endswith(".wav"):
+        return None
+    if subdir == "test_clips":
+        root_dir = TEST_CLIPS_DIR
+    elif subdir == "e2e_clips":
+        root_dir = E2E_CLIPS_DIR
+    else:
+        return None
+    root = root_dir.resolve()
+    cand = (root_dir / filename).resolve()
+    if not cand.is_relative_to(root) or not cand.is_file():
+        return None
     return cand
 
 
@@ -1576,6 +1616,29 @@ async def v1_metrics(req: Request):
         m["vram_device_total_mb"] = round(total_b / 1e6, 1)
     m["active_sessions"] = len(_floor_store)
     return m
+
+
+@app.get("/api/demo_clips")
+async def demo_clips(req: Request):
+    _check_rate(req, "demo_list", 60)
+    out: dict[str, list[dict[str, str]]] = {"animals": [], "babies": [], "humans": []}
+    for demo_id, (_subdir, _filename, label, focus) in DEMO_CLIPS.items():
+        if focus not in out:
+            continue
+        if _resolve_demo_path(demo_id) is not None:
+            out[focus].append({"id": demo_id, "label": label})
+    return out
+
+
+@app.get("/api/demo_audio/{demo_id}")
+async def demo_audio(demo_id: str, req: Request):
+    _check_rate(req, "demo", 40)
+    if demo_id not in DEMO_CLIPS:
+        raise HTTPException(404, "Unknown demo clip")
+    fpath = _resolve_demo_path(demo_id)
+    if fpath is None:
+        raise HTTPException(404, "Demo clip not available")
+    return FileResponse(str(fpath), media_type="audio/wav", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/api/test_samples")
