@@ -85,3 +85,9 @@
 - **Animals ALWAYS route to `NatureLM-audio`** when `animal_p >= 0.20` (even with nearby speech), gated by `min_prob >= 0.80`.
 - **Separated `baby_play` vs `baby_cry`** (`play_p >= 0.35` wins playful; `cry_p >= 0.55` AND `> 1.8× play_p` required before saying `"Possible crying"`).
 - **Show raw top-3 AST tags (`Label % · Label % · Label %`)** directly on the UI so the human sees honest evidence instead of hidden heuristics.
+
+## Cycle 5: Clean 4-Tab Isolation (`Animals · Babies · Humans · Test Lab`) (2026-12-24)
+- **What changed:** Instead of routing all 3 sound worlds through one fragile rule tree, split `/analyze` by explicit `focus` (`animals | babies | humans`) with 4 dedicated top tabs.
+  - `Animals`: `0B` wind gate → `NatureLM-audio` + `min_prob >= 80%` (never hijacked as baby/human/imitation).
+  - `Babies` & `Humans`: `15 ms` `MIT/AST` AudioSet-527 only — never invokes `NatureLM-audio`, renders 4 separate honest category bars + raw top-5 tags.
+- **`clover-reviewer` delta audit (`REVISE` → fixed):** Added `reqFocus` fencing on in-flight `/analyze` calls, `res.ok` check, preserved history when returning from `Test Lab`, `safeHttps` on feed thumbnails, expanded `ANIMAL_LABELS` (`rodent`/`mammal`/`squeak`/`buzz`/`hiss`/`chatter`, replaced `"bee"` → `"bee, wasp"`), removed dead `HUMAN_LABELS`, and aligned `_run_eval_on_wav`'s returned `skipped` boolean.

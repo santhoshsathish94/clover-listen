@@ -82,10 +82,16 @@ _device = "cuda" if torch.cuda.is_available() else "cpu"
 AST_MODEL_ID = os.environ.get("AST_MODEL_ID", "MIT/ast-finetuned-audioset-10-10-0.4593")
 
 # Broad AudioSet-527 category matchers (honest high-confidence routing only — no guessed "imitation" stories!)
-HUMAN_LABELS = ("speech", "conversation", "narration", "laughter", "giggle", "screaming", "shout", "yell", "whisper", "cough", "sneeze", "snort")
 BABY_PLAY_LABELS = ("babbling", "baby laughter", "giggle", "chuckle", "coo")
 BABY_CRY_LABELS = ("baby cry", "infant cry", "crying, sobbing")
-ANIMAL_LABELS = ("animal", "bird", "crow", "caw", "fowl", "chicken", "rooster", "duck", "goose", "owl", "pigeon", "dove", "chirp", "tweet", "squawk", "frog", "croak", "toad", "cricket", "insect", "bee", "cicada", "cat", "meow", "purr", "dog", "bark", "howl", "growl", "wolf", "whale", "dolphin", "horse", "cow", "cattle", "sheep", "goat", "pig", "monkey", "wildlife", "wild animals", "domestic animals")
+ANIMAL_LABELS = (
+    "animal", "bird", "crow", "caw", "fowl", "chicken", "rooster", "duck", "goose", "owl",
+    "pigeon", "dove", "chirp", "tweet", "squawk", "frog", "croak", "toad", "amphibian",
+    "reptile", "cricket", "insect", "bee, wasp", "buzz", "cicada", "cat", "meow", "purr",
+    "dog", "bark", "howl", "growl", "wolf", "whale", "dolphin", "horse", "cow", "cattle",
+    "sheep", "goat", "pig", "monkey", "rodent", "squirrel", "mouse", "rat", "mammal",
+    "squeak", "chatter", "hiss", "wildlife", "wild animals", "domestic animals",
+)
 NON_ANIMAL_LABELS = ("music", "musical instrument", "guitar", "piano", "drum", "marimba", "jazz", "rock", "pop music", "hip hop", "electronic music", "vehicle", "car", "traffic", "truck", "motorcycle", "siren", "alarm", "horn", "airplane", "helicopter", "train", "subway", "gunshot", "explosion", "artillery", "water", "stream", "waterfall", "rain", "wind", "white noise", "pink noise", "static", "television", "radio")
 
 
@@ -423,10 +429,10 @@ def load_ast():
         print(f"[AST] Skipped (load failed: {e})", flush=True)
 
 
-def run_ast_tags(wav: np.ndarray, sr: int = 16000, top_k: int = 5) -> dict:
-    """Fast ~15 ms calibrated AudioSet-527 classification (detects human/imitation/baby/music/animal)."""
+def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> dict:
+    """Isolated 15 ms AudioSet-527 analyzer tailored per tab so Babies, Animals, and Humans never collide."""
     if _ast_model is None or _ast_fe is None:
-        return {"enabled": False, "tags": [], "category": "unknown", "label": "", "should_run_naturelm": True, "ast_ms": 0.0}
+        return {"enabled": False, "focus": focus, "tags": [], "category": "unknown", "label": "", "groups": {}, "should_run_naturelm": focus == "animals", "ast_ms": 0.0}
     if sr != 16000:
         import librosa
         wav = librosa.resample(wav, orig_sr=sr, target_sr=16000)
@@ -436,52 +442,71 @@ def run_ast_tags(wav: np.ndarray, sr: int = 16000, top_k: int = 5) -> dict:
     t0 = time.perf_counter()
     with _model_lock, torch.inference_mode():
         inp = _ast_fe(y, sampling_rate=16000, return_tensors="pt").to(_device)
-        probs = torch.sigmoid(_ast_model(**inp).logits[0])
-        topv, topi = torch.topk(probs, top_k)
+        all_probs = torch.sigmoid(_ast_model(**inp).logits[0]).detach().cpu().numpy()
     ast_ms = (time.perf_counter() - t0) * 1000.0
-    tags = [{"label": _ast_model.config.id2label[int(i)], "prob": round(float(v), 3)} for v, i in zip(topv, topi)]
+    id2l = _ast_model.config.id2label
 
-    def _max_match(kws: tuple[str, ...]) -> tuple[str, float]:
+    top_idx = np.argsort(all_probs)[::-1][:6]
+    tags = [{"label": id2l[int(i)], "prob": round(float(all_probs[int(i)]), 3)} for i in top_idx]
+
+    def _group_max(kws: tuple[str, ...]) -> tuple[str, float]:
         best_l, best_p = "", 0.0
-        for t in tags:
-            low = t["label"].lower()
-            if any(k in low for k in kws) and t["prob"] > best_p:
-                best_l, best_p = t["label"], t["prob"]
-        return best_l, best_p
+        for idx, name in id2l.items():
+            low = name.lower()
+            if any(k in low for k in kws):
+                p = float(all_probs[int(idx)])
+                if p > best_p:
+                    best_l, best_p = name, p
+        return best_l, round(best_p, 3)
 
-    cry_l, cry_p = _max_match(BABY_CRY_LABELS)
-    play_l, play_p = _max_match(BABY_PLAY_LABELS)
-    human_l, human_p = _max_match(HUMAN_LABELS)
-    animal_l, animal_p = _max_match(ANIMAL_LABELS)
-    non_l, non_p = _max_match(NON_ANIMAL_LABELS)
-
-    # 1. Animal sounds ALWAYS go to NatureLM-audio (even if people talk nearby — never claim "imitation"!)
-    if animal_p >= 0.20:
-        return {
-            "enabled": True,
-            "tags": tags,
-            "category": "animal",
-            "label": animal_l,
-            "should_run_naturelm": True,
-            "ast_ms": round(ast_ms, 1),
+    if focus == "babies":
+        play_l, play_p = _group_max(BABY_PLAY_LABELS)
+        cry_l, cry_p = _group_max(BABY_CRY_LABELS)
+        calm_l, calm_p = _group_max(("breathing", "snort", "cough", "sneeze", "yawn", "hiccup"))
+        speech_l, speech_p = _group_max(("speech", "child speech"))
+        groups = {
+            "Playful / Happy": {"label": play_l or "Babbling / Laughter", "prob": play_p},
+            "Crying / Distress": {"label": cry_l or "Baby cry", "prob": cry_p},
+            "Body / Breath": {"label": calm_l or "Breathing / Cough", "prob": calm_p},
+            "Adult / Child Talk": {"label": speech_l or "Speech", "prob": speech_p},
         }
-    # 2. Separate playful baby vocalizations vs clear crying (require strong separation, never collapse!)
-    if play_p >= 0.35 and play_p >= cry_p:
-        return {"enabled": True, "tags": tags, "category": "baby_play", "label": f"Playful / {play_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    if cry_p >= 0.55 and cry_p > play_p * 1.8:
-        return {"enabled": True, "tags": tags, "category": "baby_cry", "label": f"Possible crying ({int(cry_p*100)}%)", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    # 3. Clear non-animal (music, vehicle, stream, siren, static) when no animal clue is present
-    if non_p >= 0.22 and animal_p < 0.20:
-        return {"enabled": True, "tags": tags, "category": "non_animal", "label": f"Non-animal: {non_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    # 4. Clear human speech / laughter when no animal clue is present
-    if human_p >= 0.45 and animal_p < 0.15:
-        return {"enabled": True, "tags": tags, "category": "human", "label": f"Human: {human_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    # 5. Otherwise show honest raw AudioSet clues & let NatureLM + 80% weakest-token gate decide
+        # Show the strongest honest cue — never collapse playful into crying!
+        top_group = max(groups.items(), key=lambda kv: kv[1]["prob"])
+        cat = "baby_quiet" if top_group[1]["prob"] < 0.12 else top_group[0]
+        label = "Quiet / unclear infant sound" if top_group[1]["prob"] < 0.12 else f"{top_group[0]} ({top_group[1]['label']})"
+        return {"enabled": True, "focus": "babies", "tags": tags, "category": cat, "label": label, "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+
+    if focus == "humans":
+        sp_l, sp_p = _group_max(("speech", "conversation", "narration", "whisper", "shout", "yell", "screaming"))
+        ex_l, ex_p = _group_max(("laughter", "giggle", "chuckle", "singing", "humming", "whistl", "cough", "sneeze", "snort"))
+        mimic_l, mimic_p = _group_max(("meow", "cat", "bark", "dog", "howl", "crow", "caw", "chirp", "tweet", "bird", "rooster", "moo", "frog", "croak", "animal"))
+        bg_l, bg_p = _group_max(NON_ANIMAL_LABELS)
+        groups = {
+            "Voice / Speech": {"label": sp_l or "Speech", "prob": sp_p},
+            "Expression": {"label": ex_l or "Laugh / Sing / Whistle", "prob": ex_p},
+            "Animal-Like Sound": {"label": mimic_l or "Meow / Bark / Bird", "prob": mimic_p},
+            "Music / Background": {"label": bg_l or "Music / Noise", "prob": bg_p},
+        }
+        # Surface top raw tag honestly — zero fake claims about WHO made it!
+        label = f"{tags[0]['label']} ({int(tags[0]['prob']*100)}%)" if tags and tags[0]["prob"] >= 0.12 else "Quiet / unclear"
+        return {"enabled": True, "focus": "humans", "tags": tags, "category": "human_mode", "label": label, "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+
+    # focus == "animals": pure wildlife path — NEVER hijacked as "baby" or "imitation"!
+    animal_l, animal_p = _group_max(ANIMAL_LABELS)
+    non_l, non_p = _group_max(NON_ANIMAL_LABELS)
+    groups = {
+        "Wildlife / Animal": {"label": animal_l or "Animal", "prob": animal_p},
+        "Non-Animal Noise": {"label": non_l or "Music / Vehicle / Wind", "prob": non_p},
+    }
+    if non_p >= 0.25 and animal_p < 0.20:
+        return {"enabled": True, "focus": "animals", "tags": tags, "category": "non_animal", "label": f"Non-animal: {non_l}", "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
     return {
         "enabled": True,
+        "focus": "animals",
         "tags": tags,
-        "category": "uncertain",
-        "label": tags[0]["label"] if tags else "",
+        "category": "animal" if animal_p >= 0.20 else "uncertain",
+        "label": animal_l if animal_p >= 0.20 else (tags[0]["label"] if tags else ""),
+        "groups": groups,
         "should_run_naturelm": True,
         "ast_ms": round(ast_ms, 1),
     }
@@ -707,7 +732,7 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     local_floor = AmbientFloorTracker(floor_db=-48.0, initialized=True)
     dsp = extract_dsp_features(wav, sr, floor_tracker=local_floor)
     is_audible = dsp["peak_rms_db"] >= -42.0
-    ast_info = run_ast_tags(wav, sr) if is_audible else {"enabled": _ast_model is not None, "tags": [], "category": "silent", "label": "Too quiet", "should_run_naturelm": False, "ast_ms": 0.0}
+    ast_info = run_ast_mode(wav, sr, focus="animals") if is_audible else {"enabled": _ast_model is not None, "focus": "animals", "tags": [], "category": "silent", "label": "Too quiet", "groups": {}, "should_run_naturelm": False, "ast_ms": 0.0}
     passed, reason = apply_gate(dsp, thresh_db=-42.0, min_snr_db=6.0, min_tonality=0.94, min_peak_ratio=1500.0)
     dsp["active"] = passed
     dsp["gate_reason"] = reason
@@ -719,7 +744,7 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     is_animal = False
     low_conf = False
 
-    if ast_info["enabled"] and ast_info["category"] in ("baby_play", "baby_cry", "human", "non_animal"):
+    if ast_info["enabled"] and ast_info["category"] == "non_animal":
         caption = f"{ast_info['label']} (skipped wildlife model)"
     elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
         t1 = time.perf_counter()
@@ -740,13 +765,14 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     else:
         caption = reason
 
-    verdict = _score_test(item, is_animal, not (passed and ast_info.get("should_run_naturelm", True)), species, caption) if item.get("label") else ("detected" if is_animal else "blocked")
+    all_passed = passed and ast_info.get("should_run_naturelm", True)
+    verdict = _score_test(item, is_animal, not all_passed, species, caption) if item.get("label") else ("detected" if is_animal else "blocked")
     if item.get("label") and low_conf:
         verdict = "abstained_noise" if item.get("category") == "Noise Control" else "abstained_unsure"
     return {
         "item": item,
         "audio_url": audio_url,
-        "skipped": not passed,
+        "skipped": not all_passed,
         "low_conf": low_conf,
         "raw_guess": raw_guess,
         "confidence": conf_info,
@@ -986,6 +1012,9 @@ async def analyze(req: Request):
     if not (8000 <= sr <= 96000):
         raise HTTPException(400, "sample_rate out of bounds")
 
+    focus = body.get("focus", "animals")
+    if focus not in ("animals", "babies", "humans"):
+        focus = "animals"
     mode = "species" if body.get("mode") == "species" else "full"
     thresh_db = float(body.get("thresh_db", -42.0))
     min_snr_db = float(body.get("min_snr_db", 6.0))
@@ -1008,7 +1037,7 @@ async def analyze(req: Request):
         t0 = time.perf_counter()
         dsp = extract_dsp_features(wav, sr)
         is_audible = dsp["peak_rms_db"] >= thresh_db
-        ast_info = run_ast_tags(wav, sr) if is_audible else {"enabled": _ast_model is not None, "tags": [], "category": "silent", "label": "Too quiet", "should_run_naturelm": False, "ast_ms": 0.0}
+        ast_info = run_ast_mode(wav, sr, focus=focus) if is_audible else {"enabled": _ast_model is not None, "focus": focus, "tags": [], "category": "silent", "label": "Too quiet", "groups": {}, "should_run_naturelm": False, "ast_ms": 0.0}
         passed, reason = apply_gate(dsp, thresh_db=thresh_db, min_snr_db=min_snr_db, min_tonality=min_tonality, min_peak_ratio=min_peak_ratio)
         dsp["active"] = passed
         dsp["gate_reason"] = reason
@@ -1020,7 +1049,10 @@ async def analyze(req: Request):
         is_animal = False
         low_conf = False
 
-        if ast_info["enabled"] and ast_info["category"] in ("baby_play", "baby_cry", "human", "non_animal"):
+        if focus in ("babies", "humans"):
+            # Dedicated 15 ms AudioSet-527 mode — NEVER touches NatureLM-audio (zero bird hallucinations!)
+            caption = ast_info["label"] if is_audible else "Too quiet"
+        elif ast_info["enabled"] and ast_info["category"] == "non_animal":
             caption = ast_info["label"]
         elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
             t1 = time.perf_counter()
@@ -1064,12 +1096,13 @@ async def analyze(req: Request):
                 saved_file = None
 
         return {
+            "focus": focus,
             "caller": caller,
             "detected": is_animal,
             "low_conf": low_conf,
             "confidence": conf_info,
             "ast": ast_info,
-            "skipped": not passed,
+            "skipped": not passed if focus == "animals" else (not is_audible),
             "species": species,
             "call_type_key": call_type_key,
             "call_type_label": call_type_label,

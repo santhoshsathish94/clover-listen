@@ -70,14 +70,24 @@
 
     /* Tabs */
     .tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
       background: var(--soft); border: 1px solid var(--line);
       padding: 4px; border-radius: 13px;
     }
     .tab {
-      border: 0; border-radius: 9px; padding: 9px 10px; font-size: 13px; font-weight: 600;
+      border: 0; border-radius: 9px; padding: 9px 6px; font-size: 12.5px; font-weight: 600;
       cursor: pointer; background: transparent; color: var(--muted); touch-action: manipulation;
-      transition: all 0.15s;
+      transition: all 0.15s; white-space: nowrap;
+    }
+    .grp-grid { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; text-align: left; }
+    .grp-row { display: flex; flex-direction: column; gap: 3px; }
+    .grp-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); }
+    .grp-head b { color: var(--ink); }
+    .tag-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; justify-content: center; }
+    .tag-chip {
+      font-size: 10.5px; font-weight: 600; color: var(--ink-2);
+      background: var(--soft); border: 1px solid var(--line);
+      padding: 2px 8px; border-radius: 999px;
     }
     .tab.active {
       background: var(--card); color: var(--ink);
@@ -272,10 +282,12 @@
       </div>
     </div>
 
-    <!-- Mode Switcher -->
+    <!-- 4-Tab Isolated Mode Switcher (zero cross-mode collision!) -->
     <div class="tabs">
-      <button id="tabLive" class="tab active" type="button">Live Mic</button>
-      <button id="tabTest" class="tab" type="button">Random Test Lab</button>
+      <button id="tabAnimals" class="tab active" type="button">Animals</button>
+      <button id="tabBabies" class="tab" type="button">Babies</button>
+      <button id="tabHumans" class="tab" type="button">Humans</button>
+      <button id="tabTest" class="tab" type="button">Test Lab</button>
     </div>
 
     <!-- LIVE MIC PANE -->
@@ -297,6 +309,8 @@
           </div>
         </div>
         <div id="heroCap" class="hero-cap" style="display:none;"></div>
+        <div id="heroGroups" class="grp-grid" style="display:none;"></div>
+        <div id="heroTags" class="tag-chips" style="display:none;"></div>
       </div>
 
       <button id="btnToggle" class="cta" type="button">
@@ -391,8 +405,8 @@
       <div class="note">
         <b>On-demand GPU demo:</b> <code>listen.cloverframework.com</code> is only live when a GPU session is running. Anyone can self-host this on their own 24&nbsp;GB GPU from <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.
       </div>
-      <div class="note">
-        <b>Honest note on city noise:</b> NatureLM-audio has <b>no GPS/city filter</b>. Raising the weakest-token score gate (default <b>80%</b>) silences uncertain guesses like <i>Gray Wolf → Common Chiffchaff (12%)</i> and <i>Jazz → Humpback Whale (34%)</i>. Token scores are uncalibrated — test live in <b>Random Test Lab</b>!
+      <div id="modeNote" class="note">
+        <b>Animals mode:</b> Uses <b>0B wind gate + NatureLM-audio + 80% weakest-token gate</b> — never hijacked as &ldquo;baby&rdquo; or &ldquo;imitation&rdquo;. Switch to <b>Babies</b> or <b>Humans</b> above for dedicated 15&nbsp;ms AudioSet-527 tracking.
       </div>
     </div>
 
@@ -468,6 +482,7 @@
   <script>
     let audioCtx = null, stream = null, workNode = null, analyser = null, gainNode = null, hpNode = null;
     let running = false, inFlight = false, pcmBuf = [], rafId = null;
+    let activeFocus = 'animals'; // 'animals' | 'babies' | 'humans'
     const history = [];
     const specCtx = document.getElementById('spec').getContext('2d');
 
@@ -486,13 +501,41 @@
       if (key === 'song') return 'ct-pill ct-song';
       return 'ct-pill';
     }
-    function setHero(mode, tag, title, sub) {
+    function renderAstExtras(ast) {
+      const grpEl = document.getElementById('heroGroups');
+      const tagEl = document.getElementById('heroTags');
+      const groups = (ast && ast.groups) || {};
+      const keys = Object.keys(groups);
+      if (activeFocus !== 'animals' && keys.length) {
+        grpEl.innerHTML = keys.map(k => {
+          const g = groups[k];
+          const pct = Math.round((g.prob || 0) * 100);
+          const col = k.includes('Cry') ? '#9f2a2b' : (k.includes('Play') ? '#1b5e46' : '#c68600');
+          return `<div class="grp-row">
+            <div class="grp-head"><span>${esc(k)} <span style="color:var(--subtle); font-size:11px;">(${esc(g.label)})</span></span><b>${pct}%</b></div>
+            <div class="bar"><div style="width:${Math.min(100, pct)}%; background:${pct >= 12 ? col : 'var(--subtle)'};"></div></div>
+          </div>`;
+        }).join('');
+        grpEl.style.display = 'flex';
+      } else {
+        grpEl.style.display = 'none';
+      }
+      const tags = (ast && ast.tags) || [];
+      if (tags.length) {
+        tagEl.innerHTML = tags.slice(0, 5).map(t => `<span class="tag-chip">${esc(t.label)} ${Math.round(t.prob*100)}%</span>`).join('');
+        tagEl.style.display = 'flex';
+      } else {
+        tagEl.style.display = 'none';
+      }
+    }
+    function setHero(mode, tag, title, sub, ast) {
       const h = document.getElementById('hero');
       h.className = `hero ${mode}`;
       document.getElementById('heroTag').textContent = tag;
       document.getElementById('heroTitle').textContent = title;
       document.getElementById('heroSub').textContent = sub;
       document.getElementById('heroCap').style.display = 'none';
+      renderAstExtras(ast);
     }
     function safeHttps(u) {
       return (typeof u === 'string' && u.startsWith('https://')) ? u : '';
@@ -514,6 +557,7 @@
       else { ctEl.style.display = 'none'; }
       const cap = document.getElementById('heroCap');
       if (d.caption && d.caption !== d.species) { cap.textContent = d.caption; cap.style.display = 'block'; } else { cap.style.display = 'none'; }
+      renderAstExtras(d.ast);
     }
     function f32ToB64(arr) {
       const u8 = new Uint8Array(arr.buffer);
@@ -587,14 +631,18 @@
     function renderFeed() {
       const feed = document.getElementById('feed');
       const showNoise = document.getElementById('showNoise').checked;
-      const items = history.filter(x => showNoise || x.detected);
+      const items = activeFocus === 'animals' ? history.filter(x => showNoise || x.detected) : history;
       if (!items.length) {
-        feed.innerHTML = `<div class="empty">${history.length ? 'Only background / wind heard so far. Check "Show skipped" to inspect.' : 'No animal calls detected yet.'}</div>`;
+        feed.innerHTML = `<div class="empty">${history.length ? 'Only background / wind heard so far. Check "Show skipped" to inspect.' : 'No events captured yet.'}</div>`;
         return;
       }
       feed.innerHTML = items.slice(0, 30).map(d => {
+        if (d.focus === 'babies' || d.focus === 'humans') {
+          const tags = (d.ast && d.ast.tags) ? d.ast.tags.slice(0, 3).map(t => `${esc(t.label)} ${Math.round(t.prob*100)}%`).join(' · ') : '';
+          return `<div class="row animal"><div class="row-top"><span class="who">${esc(d.ast && d.ast.label ? d.ast.label : d.caption)}</span><span>${d.ts} · ${d.ast ? Math.round(d.ast.ast_ms) : 0}ms</span></div><div style="font-size:11.5px; color:var(--muted);">${tags || esc(d.caption)}</div></div>`;
+        }
         if (d.detected) {
-          const thumb = (d.wiki && d.wiki.image) ? `<img class="row-thumb" src="${esc(d.wiki.image)}" alt="" />` : '';
+          const thumb = (d.wiki && safeHttps(d.wiki.image)) ? `<img class="row-thumb" src="${esc(d.wiki.image)}" alt="" />` : '';
           const badge = d.call_type_label ? `<span class="${ctClass(d.call_type_key)}" style="margin-top:0; padding:1px 7px; font-size:10px;">${esc(d.call_type_label)}</span>` : '';
           const desc = (d.caption && d.caption !== d.species) ? `<div style="font-size:12px; color:var(--ink-2); margin-top:3px;">${esc(d.caption)}</div>` : '';
           return `<div class="row animal"><div class="row-animal-flex">${thumb}<div style="flex:1; min-width:0;">
@@ -609,40 +657,53 @@
     async function sendChunk(f32_16k) {
       if (inFlight) return;
       inFlight = true;
+      const reqFocus = activeFocus;
       setStatus('Checking…', 'busy');
       try {
         const res = await fetch('/analyze', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            focus: reqFocus,
             pcm_f32_b64: f32ToB64(f32_16k), sample_rate: 16000,
             mode: document.getElementById('modeSel').value,
-            force: document.getElementById('forceAll').checked,
+            force: false,
             save_active: document.getElementById('saveActive').checked,
             thresh_db: -42.0, min_snr_db: Number(document.getElementById('minSnr').value),
             min_tonality: 0.94, min_peak_ratio: Number(document.getElementById('minPk').value),
             min_conf: Number(document.getElementById('minConf').value) / 100.0,
           }),
         });
+        if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
         const d = await res.json();
+        // Drop stale response if user switched tabs while request was in flight!
+        if (reqFocus !== activeFocus || (d.focus && d.focus !== activeFocus)) {
+          inFlight = false;
+          if (running) setStatus('Listening', 'listen');
+          return;
+        }
         updateMeters(d.dsp);
         if (typeof d.saved_clips === 'number') document.getElementById('savedCnt').textContent = d.saved_clips;
         history.unshift(d);
         if (history.length > 40) history.pop();
         renderFeed();
-        if (d.detected) setHeroAnimal(d);
-        else {
+        if (reqFocus === 'babies') {
+          const isPlay = d.ast && d.ast.category === 'Playful / Happy';
+          const isCry = d.ast && d.ast.category === 'Crying / Distress';
+          setHero(isPlay ? '' : 'noise', `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
+        } else if (reqFocus === 'humans') {
+          setHero('', `Humans · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'Raw AudioSet-527 sound clues (shows speech, laughter, music & animal-like sounds together).', d.ast);
+        } else if (d.detected) {
+          setHeroAnimal(d);
+        } else {
           const astCat = d.ast && d.ast.category;
-          const astTags = (d.ast && d.ast.tags && d.ast.tags.length)
-            ? d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(' · ')
-            : '';
-          if (astCat === 'baby_play' || astCat === 'baby_cry' || astCat === 'human' || astCat === 'non_animal') {
-            setHero('noise', `${astCat.replace('_',' ')} · ${d.ts}`, d.ast.label || d.caption, astTags || '15 ms AudioSet-527 clue');
+          if (astCat === 'non_animal') {
+            setHero('noise', `Non-animal · ${d.ts}`, d.ast.label || d.caption, 'Skipped wildlife model', d.ast);
           } else {
-            setHero('noise', `Ignored · ${d.ts}`, 'No clear wildlife call', astTags ? `${d.caption} · ${astTags}` : d.caption);
+            setHero('noise', `Ignored · ${d.ts}`, 'No clear wildlife call', d.caption, d.ast);
           }
         }
       } catch (e) {
-        setHero('noise', 'Connection issue', 'Could not reach server', String(e));
+        if (reqFocus === activeFocus) setHero('noise', 'Connection issue', 'Could not reach server', String(e));
       }
       inFlight = false;
       if (running) setStatus('Listening', 'listen');
@@ -722,14 +783,37 @@
     let testSamples = [], selectedTaxon = 'any', scTotal = 0, scOk = 0, scUnsure = 0, scBad = 0;
 
     function switchTab(which) {
-      const isLive = which === 'live';
-      document.getElementById('tabLive').classList.toggle('active', isLive);
-      document.getElementById('tabTest').classList.toggle('active', !isLive);
-      document.getElementById('livePane').classList.toggle('hidden', !isLive);
-      document.getElementById('testPane').classList.toggle('hidden', isLive);
-      if (!isLive && !testSamples.length) loadTestSamples();
+      const isTest = which === 'test';
+      ['Animals', 'Babies', 'Humans', 'Test'].forEach(name => {
+        document.getElementById(`tab${name}`).classList.toggle('active', name.toLowerCase() === which);
+      });
+      document.getElementById('livePane').classList.toggle('hidden', isTest);
+      document.getElementById('testPane').classList.toggle('hidden', !isTest);
+      if (isTest) {
+        if (!testSamples.length) loadTestSamples();
+        return;
+      }
+      if (which !== activeFocus) {
+        activeFocus = which;
+        history.length = 0;
+        renderFeed();
+      }
+      const ctaLabel = running ? 'Listening live…' : 'Tap Start Listening';
+      const noteEl = document.getElementById('modeNote');
+      if (which === 'babies') {
+        setHero('', running ? 'Babies · Listening' : 'Babies Mode Ready', ctaLabel, 'Tracks Playful / Babbling, Crying / Distress, Breath, and Speech separately (15 ms AudioSet-527 — never runs bird models).');
+        noteEl.innerHTML = '<b>Babies mode (honest assistive view):</b> Shows separate raw scores for playful sounds vs crying — <b>not</b> medical diagnosis and <b>not</b> 5-word Dunstan myths. Always check on the baby directly.';
+      } else if (which === 'humans') {
+        setHero('', running ? 'Humans · Listening' : 'Humans Mode Ready', ctaLabel, 'Shows live raw scores for Speech, Laughter, Whistling, Singing, Music, and Animal-like sounds (zero bird hallucination).');
+        noteEl.innerHTML = '<b>Humans mode:</b> Try talking, whistling, laughing, or making a cat/dog sound — you see the exact top raw AudioSet-527 scores side by side without claiming who made the sound.';
+      } else {
+        setHero('', running ? 'Animals · Listening' : 'Animals Mode Ready', ctaLabel, 'Checks your mic every 4s. Filters wind & silence before NatureLM-audio runs, then shows species photo, call type, and caption.');
+        noteEl.innerHTML = '<b>Animals mode:</b> Uses <b>0B wind gate + NatureLM-audio + 80% weakest-token gate</b> — never hijacked as &ldquo;baby&rdquo; or &ldquo;imitation&rdquo;. Switch to <b>Babies</b> or <b>Humans</b> above for dedicated 15&nbsp;ms AudioSet-527 tracking.';
+      }
     }
-    document.getElementById('tabLive').addEventListener('click', () => switchTab('live'));
+    document.getElementById('tabAnimals').addEventListener('click', () => switchTab('animals'));
+    document.getElementById('tabBabies').addEventListener('click', () => switchTab('babies'));
+    document.getElementById('tabHumans').addEventListener('click', () => switchTab('humans'));
     document.getElementById('tabTest').addEventListener('click', () => switchTab('test'));
 
     document.querySelectorAll('#taxonChips .chip').forEach(ch => {
@@ -804,7 +888,7 @@
         ? ' · AST: ' + d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(', ')
         : '';
       document.getElementById('trPred').textContent = d.detected ? (d.species || 'Detected')
-        : (d.ast && (d.ast.category === 'baby_play' || d.ast.category === 'baby_cry' || d.ast.category === 'human' || d.ast.category === 'non_animal'))
+        : (d.ast && d.ast.category === 'non_animal')
           ? d.ast.label
           : (d.low_conf ? 'Stayed silent (unsure)' : 'Ignored (wind/noise)');
       document.getElementById('trCallPill').innerHTML = (d.detected && d.call_type_label)
