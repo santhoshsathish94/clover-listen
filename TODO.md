@@ -19,8 +19,8 @@
 - [x] Complete `clover-reviewer` audit & apply security/DoS/DSP/EOS/UI fixes (`async` offload, SSRF allowlist, streamed upload cap, UUID temp isolation, `NaN` check, `128001/128009` EOS, `attns.long()`, anti-aliased downsampler, `save_active` default OFF)
 
 ## Next (Requires Human Direction)
-- [ ] Optional auth/passcode or Cloudflare Access policy on `listen.cloverframework.com` (currently open — reviewer flagged `BLOCK` for unauthenticated public exposure)
-- [ ] Create GitHub repo (`santhoshsathish94/clover-listen`, private or public — awaiting user Direction) and push
+- [x] Create **public** GitHub repo (`santhoshsathish94/clover-listen`) with self-host guide & `requirements.txt` so anyone can run on their own 24 GB GPU
+- [ ] Cleanup when done testing: remove `listen.cloverframework.com` ingress rule (or point it to a static "GPU sleeping — self-host here" notice page) + stop rented RTX 3090 (`$0.20/hr`)
 - [ ] Optional: add **regional/city GPS species prior** (e.g. India / Chennai) so European birds stop leaking into urban detections
 - [ ] Optional: add WebSocket + VAD trigger for sub-second response instead of fixed `4s` HTTP chunks
 - [ ] Optional: record real backyard wildlife clips → run **blind unobstructed acoustic geometry** (Cluster + `A → B` turn structure)

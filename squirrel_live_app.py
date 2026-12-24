@@ -39,13 +39,14 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 import uvicorn
 
-sys.path.insert(0, "/root/NatureLM-audio")
+NLM_REPO = os.environ.get("NLM_REPO", "/root/NatureLM-audio")
+sys.path.insert(0, NLM_REPO)
 
-ESP_DIR = "/dev/shm/naturelm_models/esp"
-LLAMA_DIR = "/dev/shm/naturelm_models/llama31"
-DATA_DIR = Path("/root/squirrel_dataset")
+ESP_DIR = os.environ.get("ESP_DIR", "/dev/shm/naturelm_models/esp")
+LLAMA_DIR = os.environ.get("LLAMA_DIR", "/dev/shm/naturelm_models/llama31")
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/root/squirrel_dataset"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-TEST_CLIPS_DIR = Path("/root/squirrel-live/test_clips")
+TEST_CLIPS_DIR = Path(os.environ.get("TEST_CLIPS_DIR", str(Path(__file__).with_name("test_clips"))))
 TEST_TMP_DIR = TEST_CLIPS_DIR / "tmp"
 TEST_TMP_DIR.mkdir(parents=True, exist_ok=True)
 TEST_MANIFEST = TEST_CLIPS_DIR / "manifest.json"
