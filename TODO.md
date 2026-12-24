@@ -21,7 +21,8 @@
 ## Next (Requires Human Direction)
 - [x] Create **public** GitHub repo (`santhoshsathish94/clover-listen`) with self-host guide & `requirements.txt` so anyone can run on their own 24 GB GPU
 - [x] Add calibrated **`MIT/ast-finetuned-audioset-10-10-0.4593` (`15 ms`, `348 MiB` VRAM)** pre-gate — detects **human voice / imitation**, **infant cries/babbling**, **music/vehicles/water/noise** cleanly before `NatureLM-audio` runs!
-- [ ] Optional: personalized **infant vocalization & cue tracker** (see research synthesis — *not* pretending universal 5-word Dunstan myths work!)
+- [x] Run full 34-case unseen `ESC-50` + Wikimedia E2E audit across **Babies, Humans, and Animals** over live HTTPS, fix all 4 real failures, and re-verify (`Babies 7/7`, `Animals 13-clip 11/2 unsure/0 wrong`, `ESC crow -> Crow 84%`, `ESC frog -> Frog 95%`, `ESC cat -> Cat 74%`)
+- [ ] Optional: `Humans` tab specialist cycles (`H1` `0B` pitch/prosody, `H2` `faster-whisper` Tamil/English, `H3` speech emotion)
 - [ ] Cleanup when done testing: remove `listen.cloverframework.com` ingress rule (or point it to a static "GPU sleeping — self-host here" notice page) + stop rented RTX 3090 (`$0.20/hr`)
 - [ ] Optional: add **regional/city GPS species prior** (e.g. India / Chennai) so European birds stop leaking into urban detections
 - [ ] Optional: add WebSocket + VAD trigger for sub-second response instead of fixed `4s` HTTP chunks

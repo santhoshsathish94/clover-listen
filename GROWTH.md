@@ -91,3 +91,24 @@
   - `Animals`: `0B` wind gate → `NatureLM-audio` + `min_prob >= 80%` (never hijacked as baby/human/imitation).
   - `Babies` & `Humans`: `15 ms` `MIT/AST` AudioSet-527 only — never invokes `NatureLM-audio`, renders 4 separate honest category bars + raw top-5 tags.
 - **`clover-reviewer` delta audit (`REVISE` → fixed):** Added `reqFocus` fencing on in-flight `/analyze` calls, `res.ok` check, preserved history when returning from `Test Lab`, `safeHttps` on feed thumbnails, expanded `ANIMAL_LABELS` (`rodent`/`mammal`/`squeak`/`buzz`/`hiss`/`chatter`, replaced `"bee"` → `"bee, wasp"`), removed dead `HUMAN_LABELS`, and aligned `_run_eval_on_wav`'s returned `skipped` boolean.
+
+## Cycle 6: Real Unseen `ESC-50` + Wikimedia 34-Case E2E Audit & Reconciliation Fixes (2026-12-24)
+
+### What Was Caught (Before Fixing)
+- **`Babies` tab:** `ESC baby cry 1` scored `Speech:50%, Baby cry:42%` and displayed `Adult / Child Talk`! Adult laugh (`ESC laugh 1`) was labeled `Playful / Happy`.
+- **`Animals` tab (unseen `ESC-50`):**
+  - `ESC crow`: `AST` nailed `Crow:84%, Caw:82%`, but `NatureLM-audio` hallucinated **`Broad-tailed Hummingbird (89%)`**!
+  - `ESC frog` (`Frog:95%`) and `ESC cat` (`Meow:74%, Cat:73%`) stayed silent under `NatureLM` `<80%`.
+  - Real outdoor `ESC wind` bypassed the `0B` gate (`peak_ratio=111,316×, tonality=0.995`) — only `min_prob >= 80%` stopped it!
+  - `ESC speech (84%)` & `ESC baby cry (42%)` reached `NatureLM` before being silenced by `min_prob`.
+
+### Root-Cause Fixes Verified Live Over HTTPS
+- **`Babies` distress priority + separate adult laughter:** Infant distress (`>= 0.25`) now overrides generic `Speech`; adult laughter separated into `General Laughter`. Re-test: **`7/7` (`ESC baby cry 1` → `Possible crying / distress (42%)`, `ESC baby cry 2` → `56%`, `ESC laugh 1` → `General Laughter`, `ESC breath` → `Body / Breath`, `ESC cough` → `Body / Breath`, `ESC cat` → `Quiet`, `English speech` → `Speech / Talk`)**.
+- **Word-boundary `AST ↔ NatureLM` family reconciliation (`reconcile_animal_id`):** When `AST` confirms `Crow`/`Frog`/`Cat`/`Dog`/`Rooster` (`>= 65%`), contradicting or unsure `NatureLM` guesses fall back cleanly to the verified broad family. Re-test:
+  - `ESC crow` (with quiet `-48 dB` floor) → **`Crow (Broad ID from AudioSet (84%))`** *(killed `Hummingbird` hallucination!)*
+  - `ESC frog` → **`Frog (Broad ID from AudioSet (95%))`**
+  - `ESC cat` → **`Cat (Broad ID from AudioSet (74%))`**
+  - `ESC rooster` → **`Red Junglefowl`** · `ESC bird` → **`Great-tailed Grackle`**
+  - `ESC dog` → stayed silent (`Unsure 50%`) · `ESC wind` / `car horn` / `siren` / `speech` / `baby cry` → **all stopped**
+- **Original 13-clip suite:** **`right/blocked=11 · unsure=2 · WRONG=0`**.
+- **Honest remaining limits:** `AST` still confuses `Sneezing` with `Throat clearing:70%` and `Child laughing` (overlaid with woman reading) with `Speech:71%`; real outdoor wind can defeat the `0B` tonality gate (mitigated by `min_prob >= 80%` + `AST`).

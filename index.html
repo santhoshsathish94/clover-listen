@@ -687,9 +687,9 @@
         if (history.length > 40) history.pop();
         renderFeed();
         if (reqFocus === 'babies') {
-          const isPlay = d.ast && d.ast.category === 'Playful / Happy';
+          const isPlay = d.ast && (d.ast.category === 'Playful / Baby Laugh' || d.ast.category === 'General Laughter');
           const isCry = d.ast && d.ast.category === 'Crying / Distress';
-          setHero(isPlay ? '' : 'noise', `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
+          setHero(isPlay ? 'found' : (isCry ? 'noise' : ''), `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
         } else if (reqFocus === 'humans') {
           setHero('', `Humans · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'Raw AudioSet-527 sound clues (shows speech, laughter, music & animal-like sounds together).', d.ast);
         } else if (d.detected) {

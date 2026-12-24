@@ -460,20 +460,29 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
         return best_l, round(best_p, 3)
 
     if focus == "babies":
-        play_l, play_p = _group_max(BABY_PLAY_LABELS)
-        cry_l, cry_p = _group_max(BABY_CRY_LABELS)
+        play_l, play_p = _group_max(("babbling", "baby laughter", "giggle", "coo"))
+        laugh_l, laugh_p = _group_max(("laughter", "chuckle", "snicker", "chortle"))
+        cry_l, cry_p = _group_max(("baby cry", "infant cry", "crying, sobbing", "wail", "whimper"))
         calm_l, calm_p = _group_max(("breathing", "snort", "cough", "sneeze", "yawn", "hiccup"))
         speech_l, speech_p = _group_max(("speech", "child speech"))
         groups = {
-            "Playful / Happy": {"label": play_l or "Babbling / Laughter", "prob": play_p},
-            "Crying / Distress": {"label": cry_l or "Baby cry", "prob": cry_p},
+            "Crying / Distress": {"label": cry_l or "Baby cry / wail", "prob": cry_p},
+            "Playful / Baby Laugh": {"label": play_l or "Babbling / Baby laugh", "prob": play_p},
+            "General Laughter": {"label": laugh_l or "Laughter / Chuckle", "prob": laugh_p},
             "Body / Breath": {"label": calm_l or "Breathing / Cough", "prob": calm_p},
-            "Adult / Child Talk": {"label": speech_l or "Speech", "prob": speech_p},
+            "Speech / Talk": {"label": speech_l or "Speech", "prob": speech_p},
         }
-        # Show the strongest honest cue — never collapse playful into crying!
-        top_group = max(groups.items(), key=lambda kv: kv[1]["prob"])
-        cat = "baby_quiet" if top_group[1]["prob"] < 0.12 else top_group[0]
-        label = "Quiet / unclear infant sound" if top_group[1]["prob"] < 0.12 else f"{top_group[0]} ({top_group[1]['label']})"
+        # Prioritize infant distress over generic "Speech" so a crying baby is never hidden as "Adult Talk"!
+        if cry_p >= 0.25 and cry_p >= play_p:
+            cat, label = "Crying / Distress", f"Possible crying / distress ({int(cry_p*100)}%)"
+        elif play_p >= 0.25:
+            cat, label = "Playful / Baby Laugh", f"Playful / {play_l} ({int(play_p*100)}%)"
+        elif laugh_p >= 0.30:
+            cat, label = "General Laughter", f"Laughter ({laugh_l} {int(laugh_p*100)}%)"
+        else:
+            top_group = max(groups.items(), key=lambda kv: kv[1]["prob"])
+            cat = "baby_quiet" if top_group[1]["prob"] < 0.15 else top_group[0]
+            label = "Quiet / unclear infant sound" if top_group[1]["prob"] < 0.15 else f"{top_group[0]} ({top_group[1]['label']})"
         return {"enabled": True, "focus": "babies", "tags": tags, "category": cat, "label": label, "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
 
     if focus == "humans":
@@ -491,13 +500,16 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
         label = f"{tags[0]['label']} ({int(tags[0]['prob']*100)}%)" if tags and tags[0]["prob"] >= 0.12 else "Quiet / unclear"
         return {"enabled": True, "focus": "humans", "tags": tags, "category": "human_mode", "label": label, "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
 
-    # focus == "animals": pure wildlife path — NEVER hijacked as "baby" or "imitation"!
+    # focus == "animals": cross-check AST broad taxon vs NatureLM-audio (prevents Crow->Hummingbird & Frog/Cat misses!)
     animal_l, animal_p = _group_max(ANIMAL_LABELS)
     non_l, non_p = _group_max(NON_ANIMAL_LABELS)
+    strong_human_l, strong_human_p = _group_max(("speech", "narration", "baby cry", "infant cry"))
     groups = {
         "Wildlife / Animal": {"label": animal_l or "Animal", "prob": animal_p},
         "Non-Animal Noise": {"label": non_l or "Music / Vehicle / Wind", "prob": non_p},
     }
+    if strong_human_p >= 0.40 and animal_p < 0.15:
+        return {"enabled": True, "focus": "animals", "tags": tags, "category": "non_animal", "label": f"Human sound: {strong_human_l}", "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
     if non_p >= 0.25 and animal_p < 0.20:
         return {"enabled": True, "focus": "animals", "tags": tags, "category": "non_animal", "label": f"Non-animal: {non_l}", "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
     return {
@@ -506,10 +518,58 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
         "tags": tags,
         "category": "animal" if animal_p >= 0.20 else "uncertain",
         "label": animal_l if animal_p >= 0.20 else (tags[0]["label"] if tags else ""),
+        "animal_prob": animal_p,
         "groups": groups,
         "should_run_naturelm": True,
         "ast_ms": round(ast_ms, 1),
     }
+
+
+# Broad family cross-check: if AST strongly identifies a specific family (e.g. Crow 84%, Frog 95%, Cat 73%),
+# reject wildly contradicting NatureLM guesses (e.g. Crow -> Hummingbird!) or fall back cleanly to AST!
+AST_FAMILY_COMPAT = {
+    "crow": ("crow", "raven", "corvus", "jackdaw", "magpie", "rook"),
+    "caw": ("crow", "raven", "corvus", "jackdaw", "magpie", "rook"),
+    "frog": ("frog", "treefrog", "toad", "peeper", "bullfrog"),
+    "croak": ("frog", "treefrog", "toad", "peeper", "bullfrog"),
+    "cat": ("cat", "wildcat", "kitten", "lynx", "bobcat", "cougar", "felis"),
+    "meow": ("cat", "wildcat", "kitten", "lynx", "bobcat", "cougar", "felis"),
+    "dog": ("dog", "wolf", "coyote", "fox", "jackal", "canis", "pup"),
+    "bark": ("dog", "wolf", "coyote", "fox", "jackal", "canis", "pup"),
+    "rooster": ("rooster", "chicken", "junglefowl", "fowl"),
+    "crowing": ("rooster", "chicken", "junglefowl", "fowl"),
+}
+
+
+def reconcile_animal_id(raw_sp: str, conf_info: dict, ast_info: dict, min_conf: float) -> tuple[bool, str, bool, str]:
+    """Return (detected, species, low_conf, note) after cross-checking NatureLM against strong AST family tags."""
+    import re
+    strong_ast = None
+    for t in (ast_info.get("tags") or []):
+        tl = t["label"].lower()
+        if t["prob"] >= 0.65:
+            for key, compat in AST_FAMILY_COMPAT.items():
+                if re.search(rf"\b{re.escape(key)}\b", tl):
+                    display = {"caw": "Crow", "croak": "Frog", "meow": "Cat", "bark": "Dog", "crowing": "Rooster"}.get(key, key.title())
+                    strong_ast = (display, t["prob"], compat)
+                    break
+        if strong_ast:
+            break
+
+    low_sp = raw_sp.lower()
+    if strong_ast:
+        ast_name, ast_prob, compat = strong_ast
+        # If NatureLM agrees AND is confident -> keep NatureLM's exact species name!
+        if conf_info["min_prob"] >= min_conf and any(c in low_sp for c in compat):
+            return True, raw_sp, False, ""
+        # If NatureLM disagreed (e.g. Crow 84% vs Hummingbird 89%!) OR stayed unsure -> use verified broad AST family!
+        return True, ast_name, False, f"Broad ID from AudioSet ({int(ast_prob*100)}%)"
+
+    if is_noise_caption(raw_sp):
+        return False, "", False, "No animal detected"
+    if conf_info["min_prob"] < min_conf:
+        return False, "", True, f"Unsure ({int(conf_info['min_prob']*100)}% < {int(min_conf*100)}% min score) — stayed silent"
+    return True, raw_sp, False, ""
 
 
 def load_naturelm():
@@ -749,18 +809,17 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
         t1 = time.perf_counter()
         raw_guess, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
-        if is_noise_caption(raw_guess):
-            caption = "No animal detected"
-        elif conf_info["min_prob"] < min_conf:
-            low_conf = True
-            caption = f"Low token score ({int(conf_info['min_prob']*100)}% < {int(min_conf*100)}%) — stayed silent instead of guessing"
-        else:
-            is_animal = True
-            species = raw_guess
-            raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
-            call_type_key, call_type_label = normalize_call_type(raw_ct)
-            caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
+        is_animal, species, low_conf, note = reconcile_animal_id(raw_guess, conf_info, ast_info, min_conf)
+        if is_animal:
+            if note:
+                caption = note
+            else:
+                raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
+                call_type_key, call_type_label = normalize_call_type(raw_ct)
+                caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
             wiki = lookup_species_card(species)
+        else:
+            caption = note
         infer_ms = (time.perf_counter() - t1) * 1000.0
     else:
         caption = reason
@@ -1058,20 +1117,18 @@ async def analyze(req: Request):
             t1 = time.perf_counter()
             try:
                 raw_sp, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
-                if is_noise_caption(raw_sp):
-                    caption = "No animal detected"
-                elif conf_info["min_prob"] < min_conf:
-                    low_conf = True
-                    caption = f"Unsure ({int(conf_info['min_prob']*100)}% < {int(min_conf*100)}% min score) — stayed silent"
-                else:
-                    species = raw_sp
-                    is_animal = True
-                    if mode == "full":
+                is_animal, species, low_conf, note = reconcile_animal_id(raw_sp, conf_info, ast_info, min_conf)
+                if is_animal:
+                    if note:
+                        caption = note
+                    elif mode == "full":
                         raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
                         call_type_key, call_type_label = normalize_call_type(raw_ct)
                         caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
                     else:
                         caption = species
+                else:
+                    caption = note
             except Exception:
                 caption = "Inference failed — please try again"
                 species = ""
