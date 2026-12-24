@@ -46,7 +46,7 @@
       padding: 18px 14px calc(48px + env(safe-area-inset-bottom, 0px));
       -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 600px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .wrap { max-width: 600px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
 
     /* Header */
     .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -103,11 +103,11 @@
       box-shadow: 0 2px 10px rgba(19, 32, 24, 0.04);
     }
 
-    /* Hero result card */
+    /* Hero result card (calm, compact above-the-fold answer) */
     .hero {
       background: var(--card); border: 1px solid var(--line);
-      border-radius: 18px; padding: 20px 16px; text-align: center;
-      box-shadow: 0 3px 14px rgba(19, 32, 24, 0.05);
+      border-radius: 16px; padding: 15px 15px; text-align: center;
+      box-shadow: 0 2px 10px rgba(19, 32, 24, 0.04);
       transition: border-color 0.25s, background 0.25s;
     }
     .hero.found {
@@ -116,24 +116,50 @@
     }
     .hero.noise { background: var(--tint); border-color: var(--line); }
     .hero-tag {
-      font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
-      color: var(--muted); margin-bottom: 8px;
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em;
+      color: var(--muted); margin-bottom: 5px;
     }
     .hero.found .hero-tag { color: var(--accent); }
-    .hero-title { font-family: var(--serif); font-size: 24px; font-weight: 700; line-height: 1.25; margin: 0; color: var(--ink); }
-    .hero-sub { font-size: 13px; color: var(--muted); margin-top: 7px; line-height: 1.45; }
-    .hero-media { display: none; align-items: center; gap: 14px; text-align: left; margin-top: 4px; }
-    .hero.found .hero-media { display: flex; }
-    .hero.found .hero-plain { display: none; }
+    .hero-title { font-family: var(--serif); font-size: 22px; font-weight: 700; line-height: 1.22; margin: 0; color: var(--ink); }
+    .hero-sub { font-size: 12.5px; color: var(--muted); margin-top: 5px; line-height: 1.4; }
+    .hero-sub:empty { display: none; }
+    .hero-media { display: none; align-items: center; gap: 12px; text-align: left; margin-top: 4px; }
+    .hero.has-media .hero-media { display: flex; }
+    .hero.has-media .hero-plain { display: none; }
     .hero-img {
-      width: 90px; height: 90px; border-radius: 14px; object-fit: cover; flex-shrink: 0;
+      width: 78px; height: 78px; border-radius: 12px; object-fit: cover; flex-shrink: 0;
       border: 1px solid var(--accent-line); background: var(--soft);
     }
     .hero-info { min-width: 0; flex: 1; }
-    .hero-species { font-family: var(--serif); font-size: 21px; font-weight: 700; line-height: 1.2; margin: 0; color: var(--ink); }
+    .hero-species { font-family: var(--serif); font-size: 20px; font-weight: 700; line-height: 1.2; margin: 0; color: var(--ink); }
     .hero-wiki { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
     .hero-wiki a { color: var(--accent); text-decoration: none; font-weight: 600; }
-    .hero-cap { font-size: 13px; color: var(--ink-2); margin-top: 10px; line-height: 1.42; text-align: left; padding-top: 9px; border-top: 1px solid var(--line); }
+    .hero-cap { font-size: 12.5px; color: var(--ink-2); margin-top: 8px; line-height: 1.4; text-align: left; padding-top: 8px; border-top: 1px solid var(--line); }
+    .hero-summary {
+      display: inline-block; margin-top: 8px; padding: 3px 10px;
+      border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      background: var(--soft); border: 1px solid var(--line); color: var(--ink-2);
+    }
+    .breakdown {
+      margin-top: 10px; background: var(--tint); border: 1px solid var(--line);
+      border-radius: 11px; text-align: left; overflow: hidden;
+    }
+    .breakdown summary {
+      padding: 8px 11px; font-size: 11.5px; font-weight: 600; color: var(--muted);
+    }
+    .breakdown summary:hover { color: var(--ink); }
+    .breakdown-body {
+      padding: 10px 11px 11px; border-top: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .bd-card {
+      padding: 10px; background: var(--card); border: 1px solid var(--line);
+      border-radius: 9px; text-align: left;
+    }
+    .hero-speech-card {
+      margin-top: 9px; padding: 9px 11px; text-align: left;
+      background: var(--tint); border: 1px solid var(--line); border-radius: 11px;
+    }
 
     /* Call Type Badges */
     .ct-pill {
@@ -207,26 +233,34 @@
     }
     .chip.active { background: var(--accent); color: #fffefb; border-color: var(--accent); }
 
-    /* Try a real sample row (below Start Listening) */
-    .demo-card { padding: 11px 13px; border-radius: 14px; }
+    /* Try a real sample row (compact strip directly below Start Listening) */
+    .demo-card { padding: 9px 12px; border-radius: 13px; }
     .demo-head {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 8px; flex-wrap: nowrap; margin-bottom: 6px;
     }
     .demo-title {
-      font-size: 11px; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.06em; color: var(--accent);
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--accent); white-space: nowrap;
     }
-    .demo-note { font-size: 11px; color: var(--subtle); }
-    .demo-card .chips { margin-bottom: 0; gap: 6px; }
+    .demo-note { font-size: 10.5px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .demo-card .chips { margin-bottom: 0; gap: 6px; flex-wrap: wrap; }
     .demo-pill {
-      padding: 6px 11px; font-size: 12px; touch-action: manipulation;
-      max-width: 100%; transition: background 0.15s, border-color 0.15s, color 0.15s;
+      padding: 5px 10px; font-size: 11.5px; touch-action: manipulation;
+      max-width: 100%; white-space: nowrap; flex-shrink: 0;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
     }
     .demo-pill:hover { border-color: var(--accent-line); background: var(--accent-tint); }
     .demo-pill.active:hover { background: var(--accent-hover); color: #fffefb; border-color: var(--accent-hover); }
     .demo-pill:disabled { opacity: 0.6; cursor: wait; }
-    #demoAud { margin-top: 9px; height: 36px; }
+    #demoAud { margin-top: 8px; height: 34px; }
+    @media (max-width: 520px) {
+      .demo-card .chips {
+        flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none; padding-bottom: 2px;
+      }
+      .demo-card .chips::-webkit-scrollbar { display: none; }
+    }
 
     /* Scoreboard & Comparison */
     .score-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
@@ -286,6 +320,14 @@
       background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn);
       border-radius: 12px; padding: 10px 12px; font-size: 11.5px; line-height: 1.45;
     }
+    .quiet-footer {
+      display: flex; flex-direction: column; gap: 6px;
+      background: var(--tint); border: 1px solid var(--line);
+      border-radius: 12px; padding: 10px 12px;
+      font-size: 11px; line-height: 1.45; color: var(--muted);
+    }
+    .quiet-footer b { color: var(--ink-2); }
+    .quiet-footer a { color: var(--accent); font-weight: 600; text-decoration: none; }
   </style>
 </head>
 <body>
@@ -326,14 +368,14 @@
     </div>
 
     <!-- LIVE MIC PANE -->
-    <div id="livePane" style="display:flex; flex-direction:column; gap:14px;">
+    <div id="livePane" style="display:flex; flex-direction:column; gap:11px;">
       <div id="errBanner" class="banner-err" role="alert"></div>
       <div id="hero" class="hero">
         <div id="heroTag" class="hero-tag">Ready</div>
         <div class="hero-plain">
           <div id="heroTitle" class="hero-title">Tap Start Listening</div>
           <div id="heroSub" class="hero-sub">
-            Checks your mic every 4s. Filters wind &amp; silence locally before AI runs, then shows species photo, call type, and caption.
+            Listens every 4s, skips wind &amp; silence locally, and stays quiet when unsure.
           </div>
         </div>
         <div class="hero-media">
@@ -345,11 +387,17 @@
           </div>
         </div>
         <div id="heroCap" class="hero-cap" style="display:none;"></div>
-        <div id="heroSpeech" class="card" style="display:none; margin-top:11px; padding:11px; text-align:left; background:var(--tint); box-shadow:none;"></div>
-        <div id="heroEmotion" class="card" style="display:none; margin-top:8px; padding:11px; text-align:left; background:var(--tint); box-shadow:none;"></div>
-        <div id="heroProsody" class="card" style="display:none; margin-top:8px; padding:11px; text-align:left; background:var(--tint); box-shadow:none;"></div>
-        <div id="heroGroups" class="grp-grid" style="display:none;"></div>
-        <div id="heroTags" class="tag-chips" style="display:none;"></div>
+        <div id="heroSpeech" class="hero-speech-card" style="display:none;"></div>
+        <div id="heroSummary" class="hero-summary" style="display:none;"></div>
+        <details id="breakdownBox" class="breakdown hidden">
+          <summary><span>See breakdown</span><span class="chev">▾</span></summary>
+          <div class="breakdown-body">
+            <div id="heroEmotion" class="bd-card" style="display:none;"></div>
+            <div id="heroProsody" class="bd-card" style="display:none;"></div>
+            <div id="heroGroups" class="grp-grid" style="display:none; margin-top:0;"></div>
+            <div id="heroTags" class="tag-chips" style="display:none; margin-top:0; justify-content:flex-start;"></div>
+          </div>
+        </details>
       </div>
 
       <button id="btnToggle" class="cta" type="button">
@@ -360,7 +408,7 @@
       <div id="demoCard" class="card demo-card hidden">
         <div class="demo-head">
           <span class="demo-title">Try a real sample</span>
-          <span id="demoNote" class="demo-note">Runs through live pipeline</span>
+          <span id="demoNote" class="demo-note">Live pipeline</span>
         </div>
         <div id="demoChips" class="chips"></div>
         <audio id="demoAud" controls preload="none" playsinline class="hidden"></audio>
@@ -381,10 +429,10 @@
         <div class="spec-hint">
           <span>Earlier</span>
           <span id="liveHz">Waiting for mic…</span>
-          <span>0–8 kHz (↑ pitch)</span>
+          <span>0–8 kHz</span>
         </div>
-        <div id="wasmStatus" style="margin-top:7px; font-size:10.5px; color:var(--subtle); text-align:center;">
-          Edge gate: loading 91 KB WASM…
+        <div id="wasmStatus" style="margin-top:6px; font-size:10.5px; color:var(--subtle); text-align:center;">
+          Edge: loading WASM…
         </div>
       </div>
 
@@ -450,11 +498,9 @@
         </div>
       </details>
 
-      <div class="note" style="background:var(--accent-tint); border-color:var(--accent-line); color:var(--ink-2);">
-        <b>Privacy:</b> Mic audio is analyzed in memory for this request and immediately discarded — nothing is recorded or saved by the server.
-      </div>
-      <div id="modeNote" class="note">
-        <b>Animals mode:</b> Uses local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. On-demand GPU demo; self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.
+      <div class="quiet-footer">
+        <div><b>Privacy:</b> Mic audio is analyzed in memory and immediately discarded — nothing is recorded or saved.</div>
+        <div id="modeNote"><b>Animals mode:</b> Local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. Self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener">github.com/santhoshsathish94/clover-listen ↗</a>.</div>
       </div>
     </div>
 
@@ -538,7 +584,11 @@
       return id;
     })();
     const history = [];
-    const specCtx = document.getElementById('spec').getContext('2d');
+    const specCanvas = document.getElementById('spec');
+    const specCtx = specCanvas.getContext('2d');
+    const _specOff = document.createElement('canvas');
+    const _specOffCtx = _specOff.getContext('2d');
+    let _specW = 0, _specH = 0, _specDpr = 1;
 
     function esc(s) {
       return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -662,23 +712,61 @@
         emEl.style.display = 'block';
       }
     }
+    function updateBreakdownVisibility() {
+      const box = document.getElementById('breakdownBox');
+      if (!box) return;
+      const hasAny = ['heroEmotion', 'heroProsody', 'heroGroups', 'heroTags']
+        .some(id => {
+          const node = document.getElementById(id);
+          return node && node.style.display !== 'none';
+        });
+      box.classList.toggle('hidden', !hasAny);
+      if (!hasAny) box.open = false;
+    }
+    function renderHumanSummary(p, em) {
+      const el = document.getElementById('heroSummary');
+      if (!el) return;
+      if (activeFocus !== 'humans' || (!p && !em)) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+      }
+      const parts = [];
+      if (p) {
+        if (p.f0_median_hz && p.voiced_ratio >= 0.20) parts.push(`${Math.round(p.f0_median_hz)} Hz`);
+        if (typeof p.burst_rate_hz === 'number' && isFinite(p.burst_rate_hz)) parts.push(`${p.burst_rate_hz.toFixed(1)}/s`);
+      }
+      if (em && em.label) {
+        const toneTxt = em.status === 'skipped_non_speech' ? 'Skipped' : em.label;
+        parts.push(`Tone: ${toneTxt}`);
+      }
+      if (!parts.length) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+      }
+      el.textContent = parts.join(' · ');
+      el.style.display = 'inline-block';
+    }
     function setHero(mode, tag, title, sub, ast, prosody, speech, emotion) {
       const h = document.getElementById('hero');
-      h.className = `hero ${mode}`;
+      h.className = `hero ${mode}`.trim();
       document.getElementById('heroTag').textContent = tag;
       document.getElementById('heroTitle').textContent = title;
       document.getElementById('heroSub').textContent = sub;
       document.getElementById('heroCap').style.display = 'none';
+      renderHumanSummary(prosody, emotion);
       renderSpeechAndEmotion(speech, emotion);
       renderProsody(prosody);
       renderAstExtras(ast);
+      updateBreakdownVisibility();
     }
     function safeHttps(u) {
       return (typeof u === 'string' && u.startsWith('https://')) ? u : '';
     }
     function setHeroAnimal(d) {
       const h = document.getElementById('hero');
-      h.className = 'hero found';
+      h.className = 'hero found has-media';
       const pct = d.confidence && d.confidence.min_prob ? ` · score ${Math.round(d.confidence.min_prob * 100)}%` : '';
       document.getElementById('heroTag').textContent = `${d.caller}${pct} · ${d.ts}${d.saved_file ? ' · Saved' : ''}`;
       const img = document.getElementById('heroImg');
@@ -693,9 +781,11 @@
       else { ctEl.style.display = 'none'; }
       const cap = document.getElementById('heroCap');
       if (d.caption && d.caption !== d.species) { cap.textContent = d.caption; cap.style.display = 'block'; } else { cap.style.display = 'none'; }
+      renderHumanSummary(null, null);
       renderSpeechAndEmotion(null, null);
       renderProsody(null);
       renderAstExtras(d.ast);
+      updateBreakdownVisibility();
     }
     function f32ToB64(arr) {
       const u8 = new Uint8Array(arr.buffer);
@@ -716,22 +806,44 @@
       return out;
     }
 
-    // Light Botanical Spectrogram: sunlit cream -> clover moss -> deep forest -> golden amber peak
+    // Light Botanical Spectrogram (DPR-sharp offscreen shift — zero getImageData/putImageData thrash!)
+    function sizeSpecCanvas() {
+      const cssW = Math.max(1, Math.round(specCanvas.clientWidth || 500));
+      const cssH = 112;
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (targetW === _specW && targetH === _specH && dpr === _specDpr) return;
+      _specW = targetW;
+      _specH = targetH;
+      _specDpr = dpr;
+      specCanvas.width = targetW;
+      specCanvas.height = targetH;
+      _specOff.width = targetW;
+      _specOff.height = targetH;
+      specCtx.fillStyle = '#f3efe5';
+      specCtx.fillRect(0, 0, targetW, targetH);
+      _specOffCtx.fillStyle = '#f3efe5';
+      _specOffCtx.fillRect(0, 0, targetW, targetH);
+    }
+    window.addEventListener('resize', () => { if (running) sizeSpecCanvas(); });
+
     function drawSpec() {
       if (!running || !analyser) return;
-      const cv = document.getElementById('spec');
-      const W = cv.width = cv.clientWidth || 500, H = cv.height;
-      if (!window._specImg || window._specImg.width !== W) {
-        specCtx.fillStyle = '#f3efe5';
-        specCtx.fillRect(0, 0, W, H);
-      } else {
-        specCtx.putImageData(window._specImg, -2, 0);
-      }
+      if (!_specW || !_specH) sizeSpecCanvas();
+      const step = Math.max(1, Math.round(2 * _specDpr));
+      const cssH = Math.max(1, Math.round(_specH / _specDpr));
+      const rowH = Math.ceil(_specDpr);
+      const drawX = _specW - step;
+      // Shift previous frame left via GPU drawImage (no pixel readback!)
+      _specOffCtx.drawImage(specCanvas, 0, 0);
+      specCtx.drawImage(_specOff, -step, 0);
+
       const bins = new Uint8Array(analyser.frequencyBinCount);
       analyser.getByteFrequencyData(bins);
       const maxBin = Math.min(bins.length - 1, Math.floor(8000 / (audioCtx.sampleRate / 2) * bins.length));
-      for (let y = 0; y < H; y++) {
-        const v = bins[Math.floor((1 - y / H) * maxBin)] / 255;
+      for (let y = 0; y < cssH; y++) {
+        const v = bins[Math.floor((1 - y / cssH) * maxBin)] / 255;
         let r, g, b;
         if (v < 0.65) {
           const t = v / 0.65;
@@ -745,9 +857,8 @@
           b = Math.round(70 - t * (70 - 6));
         }
         specCtx.fillStyle = `rgb(${r},${g},${b})`;
-        specCtx.fillRect(W - 2, y, 2, 1);
+        specCtx.fillRect(drawX, Math.floor(y * _specDpr), step, rowH);
       }
-      window._specImg = specCtx.getImageData(0, 0, W, H);
       rafId = requestAnimationFrame(drawSpec);
     }
 
@@ -812,10 +923,10 @@
         cloverWasm = instance.exports;
         cloverWasm.clover_3d_reset();
         const ms = (performance.now() - t0).toFixed(1);
-        el.textContent = `Clover WASM edge gate ready · ${(bytes.byteLength/1024).toFixed(0)} KB · loaded in ${ms} ms`;
+        el.textContent = `Edge: WASM ready (${(bytes.byteLength/1024).toFixed(0)} KB · ${ms} ms)`;
       } catch (e) {
         cloverWasm = null;
-        el.textContent = 'Edge gate: server-side DSP active (WASM unavailable)';
+        el.textContent = 'Edge: server DSP active';
       }
     }
 
@@ -833,7 +944,7 @@
       const rms = pose[5], estHz = pose[6];
       const ms = performance.now() - t0;
       document.getElementById('wasmStatus').textContent =
-        `Clover WASM edge: active · ${ms.toFixed(2)} ms · est ~${Math.round(estHz)} Hz`;
+        `Edge: WASM · ${ms.toFixed(2)} ms · ~${Math.round(estHz)} Hz`;
       return { rms, estHz, ms };
     }
 
@@ -876,7 +987,7 @@
       }
       document.querySelectorAll('#demoChips .demo-pill.active').forEach(el => el.classList.remove('active'));
       const note = document.getElementById('demoNote');
-      if (note) note.textContent = 'Runs through live pipeline';
+      if (note) note.textContent = 'Live pipeline';
     }
 
     function renderDemoPills(focus) {
@@ -1107,7 +1218,9 @@
         if (reqFocus === 'babies') {
           const isPlay = d.ast && (d.ast.category === 'Playful / Baby Laugh' || d.ast.category === 'General Laughter');
           const isCry = d.ast && d.ast.category === 'Crying / Distress';
-          setHero(isPlay ? 'found' : '', `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
+          const rawLbl = (d.ast && d.ast.label) ? d.ast.label : 'Quiet / listening';
+          const babyTitle = isCry ? rawLbl.replace(/\s*\((\d+%)\)\s*$/, ' · $1') : rawLbl;
+          setHero(isPlay ? 'found' : '', `Babies · ${d.ts}`, babyTitle, isCry ? 'Always check on the baby directly.' : 'Raw sound cues — never diagnosis.', d.ast);
           if (isCry) document.getElementById('hero').style.borderColor = 'var(--danger-line)';
           else document.getElementById('hero').style.borderColor = '';
         } else if (reqFocus === 'humans') {
@@ -1116,7 +1229,7 @@
           const prevSp = reuseLast ? window._lastHumanSpeech : d.speech;
           if (hasNewSpeech) window._lastHumanSpeech = d.speech;
           const hTag = reuseLast ? `Humans · ${d.ts} (last heard)` : `Humans · ${d.ts}`;
-          setHero('', hTag, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'AudioSet-527 + Whisper (90+ langs) + gated vocal tone + DSP pitch/rhythm.', d.ast, d.prosody, prevSp, d.emotion);
+          setHero('', hTag, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', '', d.ast, d.prosody, prevSp, d.emotion);
         } else if (d.detected) {
           document.getElementById('hero').style.borderColor = '';
           setHeroAnimal(d);
@@ -1202,7 +1315,8 @@
       document.getElementById('btnLabel').textContent = 'Stop Listening';
       setStatus('Listening', 'listen');
       setHero('', 'Listening', 'Listening to your surroundings…', 'Quiet wind and flat background noise are skipped automatically.');
-      window._specImg = null;
+      _specW = 0; _specH = 0;
+      sizeSpecCanvas();
       drawSpec();
     }
     function stop() {
@@ -1314,7 +1428,7 @@
         feedTitle.textContent = 'Detected Calls';
         stepsEl.innerHTML = `<div class="step"><b>1. Filter Wind</b><span>Local DSP drops flat noise</span></div><div class="step"><b>2. Identify</b><span>Species + call type + photo</span></div><div class="step"><b>3. Honest Gate</b><span>Stays silent when unsure</span></div>`;
         setHero('', running ? 'Animals · Listening' : 'Ready', ctaLabel, 'Checks your mic every 4s. Filters wind & silence locally before AI runs, then shows species photo, call type, and caption.');
-        noteEl.innerHTML = '<b>Animals mode:</b> Uses local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. On-demand GPU demo; self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.';
+        noteEl.innerHTML = '<b>Animals mode:</b> Local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. Self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener">github.com/santhoshsathish94/clover-listen ↗</a>.';
       }
       renderDemoPills(which);
     }
