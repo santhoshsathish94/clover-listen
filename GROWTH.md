@@ -56,3 +56,19 @@
   - `Wind Gust` → `Typewriter:0.88, Liquid:0.84`
   - `Stream / Water` → `Bicycle:0.66, Musical instrument:0.65`
 - **Next clean option to detect human animal imitations & reject music/sirens:** Place a calibrated standalone tagger (`MIT/ast-finetuned-audioset-10-10-0.4593`, ~`346 MB`, or official AudioSet-calibrated `BEATs` checkpoint) *before* `NatureLM-audio` — detects `Speech / Human voice / Whistling / Meow / Bark / Music / Wind / Siren` cleanly before running species ID.
+
+## Cycle 3: `MIT/AST` AudioSet-527 Pre-Gate + `NatureLM-audio` Integration (2026-12-24)
+
+### What Was Attempted
+- Benchmarked and integrated `MIT/ast-finetuned-audioset-10-10-0.4593` (`348 MiB` VRAM, `15–37 ms` warm per clip) *ahead* of `NatureLM-audio` to detect `baby`, `human`, `imitation` (`speech + animal`), and `non_animal` (`music`, `vehicle`, `static`, `water`) before running species ID.
+- Excluded `"whistl"` from the `human` blocker rule so whistling birds (`Asian Koel`) still reach `NatureLM-audio`.
+
+### What Worked
+- **Zero wrong species & zero false positives across all 13 clips (`right/blocked=11, unsure=1, missed_gate=1`):**
+  - `3/3` non-animal controls blocked in `15–19 ms`: `Jazz Music` → `Non-animal: Music`, `Wind Gust` → `Non-animal: Static`, `Stream / Water` → `Stream`.
+  - `8/8` passing animal calls answered accurately: `House Crow`, `House Crow + Wind`, `Asian Koel` (`whistl` fix confirmed!), `Green Treefrog`, `Green Treefrog + Stream`, `Lazuli Bunting`, `Lazuli Bunting + Gray Wolf`, `Domestic Cat` (`Asiatic Steppe Wildcat`).
+  - `American Robin` stayed honest/silent (`Bird vocalization, bird call, bird song`, `min_prob=0.471`).
+
+### What Did Not Work
+- `Gray Wolf` (`YELLWolfvCar`) was gated as `Non-animal: Car passing by` (`23 ms`) — AST picked up the actual vehicle in the recording stronger than the distant wolf howl.
+- Human imitation accuracy (`Speech + Meow/Bark` threshold `0.20 / 0.15`) has **not** yet been tested against recorded real human-imitation audio — needs user mic test (`N = 1`) to calibrate cleanly.
