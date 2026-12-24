@@ -222,3 +222,15 @@
   - **First `N = 1` bugs caught & tuned:** `SOFT_COMPACT_TOKENS=4600` caused 3 premature compactions (fixed → `6600`); `max_tokens_per_turn=640/1400` truncated `write_file` (fixed → `2048` + recovery prompt instructing small `edit_file` patches).
   - **Verified `N = 1` run (`qwen_n1_stack_json_v4`, `51.85 s`, `10` turns, `2,084` gen tokens, `peak_delta_tokens=7`, `tamper_events=[]`, `todos_all_done=True`):** `Qwen4` autonomously read `stack_status.py`, made 2 clean `edit_file` patches adding `argparse --json`, ran `py_compile` (`COMPILE_OK`), tested `--json` (`JSON_OK 1`), verified default text output unchanged, marked its todo `done`, and produced a clean mergeable diff (1 minor unused `import sys`).
   - Also verified `opencode.exe` + `clover-team.cmd` work locally (`-ExecutionPolicy Bypass`) alongside `clover_agent_runner.py`.
+
+## Cycle 16: Real `CLOVER_QWEN4_CTX=65536` (`4 × 16,384`) Unlock on `1× RTX 3090` (2026-12-24)
+- **What we challenged:** Stopped assuming `8,192` tokens/agent was a hard wall — inspected `config.json` + `hg4-engine` C/CUDA source directly.
+- **Real measured geometry (`Qwen4-35B-A3B`):**
+  - `max_position_embeddings = 1,048,576` (`1M` tokens).
+  - `30/40` layers are `O(1)` linear Gated DeltaNet (`GDN`); only `10/40` layers grow with KV (`2 KV heads × 256 head_dim × 2 B = 20 KiB/tok` total).
+  - Predicted `+640 MiB` to double `32,768 → 65,536` (`hg4-engine` already reads `CLOVER_QWEN4_CTX` in both `qwen4_35b_hg4_engine.c:2312` and `server.py:223`).
+- **Live verified on Node B (`CLOVER_QWEN4_CTX=65536`, `HG4_MAX_PARKED_SESSIONS=64`, `--slots 4`, `--memory-db` ON):**
+  - **`READY after 8s`**, exact VRAM **`23,404 / 24,576 MiB`** (**`+636 MiB`** delta vs `22,768 MiB` — within **`4 MiB`** of prediction!, **`724 MiB` free**).
+  - **`9,677`-token needle-in-haystack test** (past old `8,192` wall!): exact reply **`CLOVER_CANOPY_9184`**, `slot_stride=16384`, `prefill_ms=8,028.5 ms`, `park_save_ms=43.0 ms` (`290 GiB` free Host RAM), `decode_tok_s=45.0 tok/s`.
+  - Unlocked Node B `clover_agent_runner.py` to `SLOT_STRIDE=16384`, `SOFT_COMPACT_TOKENS=12800`, `HARD_BUDGET_TOKENS=15600`.
+- **Measured ceiling on `1×3090`:** `98,304` would consume another `~636 MiB` leaving only `~88 MiB` free (unsafe for CUDA scratch), so **`65,536` (`4×16K`, `2×32K`, or `1×64K` with sparse QSA kernel at `32K+`)** + Host-RAM parking + SQLite FTS5 `corrects`-graph is the real sweet spot.
