@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
+import hmac
 import io
 import ipaddress
 import json
 import os
 import random
+import re
 import socket
 import sys
 import tempfile
@@ -38,6 +41,9 @@ import torch
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 import uvicorn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audio_queue import AudioJob, PriorityAudioQueue, QueueFullError, SessionTrackerStore
 
 NLM_REPO = os.environ.get("NLM_REPO", "/root/NatureLM-audio")
 sys.path.insert(0, NLM_REPO)
@@ -155,7 +161,209 @@ class OnlineCallerTracker:
 
 _floor = AmbientFloorTracker()
 _tracker = OnlineCallerTracker()
+_floor_store = SessionTrackerStore(lambda: AmbientFloorTracker(), max_sessions=64, ttl_s=1800.0)
+_caller_store = SessionTrackerStore(lambda: OnlineCallerTracker(), max_sessions=64, ttl_s=1800.0)
 _wiki_cache: dict[str, dict] = {}
+_audio_queue: PriorityAudioQueue | None = None
+_AGENT_KEY = os.environ.get("CLOVER_AGENT_KEY", "")
+_CLIP_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_LOCK_FILE = None
+
+
+def _acquire_single_worker_lock():
+    """0B guard ensuring exactly one queue worker process owns GPU 1."""
+    global _LOCK_FILE
+    lock_path = os.environ.get("CLOVER_LOCK_FILE", "/tmp/clover_listen.lock")
+    f = open(lock_path, "w")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise RuntimeError(f"Another clover-listen worker already holds {lock_path} (use --workers 1)")
+    f.write(str(os.getpid()))
+    f.flush()
+    _LOCK_FILE = f
+
+
+def _require_private_or_key(req: Request) -> str:
+    """Protect /v1/jobs and /v1/metrics: require X-Clover-Key if configured, else loopback only."""
+    supplied = req.headers.get("x-clover-key", "")
+    if _AGENT_KEY:
+        if not hmac.compare_digest(supplied, _AGENT_KEY):
+            raise HTTPException(401, "Missing or invalid X-Clover-Key")
+        return req.headers.get("x-caller-id", "agent")[:64] or "agent"
+    # If forwarded through Cloudflare/proxy, client is NOT direct loopback
+    if req.headers.get("cf-connecting-ip") or req.headers.get("x-forwarded-for"):
+        raise HTTPException(403, "Private queue endpoint requires X-Clover-Key over public proxy")
+    host = req.client.host if req.client else ""
+    if host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Private queue endpoint is loopback-only without CLOVER_AGENT_KEY")
+    return req.headers.get("x-caller-id", "local-agent")[:64] or "local-agent"
+
+
+def _resolve_clip_path(clip_id: str) -> Path:
+    if not _CLIP_ID_RE.match(clip_id or ""):
+        raise HTTPException(400, "Invalid clip_id")
+    root = TEST_CLIPS_DIR.resolve()
+    cand = (TEST_CLIPS_DIR / f"{clip_id}.wav").resolve()
+    if not cand.is_relative_to(root) or not cand.exists():
+        raise HTTPException(404, "Clip not found")
+    return cand
+
+
+def _execute_audio_job(job: AudioJob) -> dict:
+    """Runs STRICTLY on the single GPU worker thread — zero locks/races across callers!"""
+    if job.cancelled:
+        return {"decision": "cancelled"}
+    p = job.payload
+    wav = p["wav"]
+    sr = int(p["sample_rate"])
+    focus = p.get("focus", "animals")
+    mode = p.get("mode", "full")
+    thresh_db = float(p.get("thresh_db", -42.0))
+    min_snr_db = float(p.get("min_snr_db", 6.0))
+    min_tonality = float(p.get("min_tonality", 0.94))
+    min_peak_ratio = float(p.get("min_peak_ratio", 1500.0))
+    min_conf = float(p.get("min_conf", DEFAULT_MIN_PROB))
+    save_active = bool(p.get("save_active", False))
+    stateless = bool(p.get("stateless", False))
+    item = p.get("item")
+
+    local_floor = AmbientFloorTracker(floor_db=-48.0, initialized=True) if stateless else _floor_store.get(job.caller_id, job.session_id)
+    local_caller = OnlineCallerTracker() if stateless else _caller_store.get(job.caller_id, job.session_id)
+
+    dsp = extract_dsp_features(wav, sr, floor_tracker=local_floor)
+    is_audible = dsp["peak_rms_db"] >= thresh_db
+    ast_info = (
+        run_ast_mode(wav, sr, focus=focus)
+        if is_audible
+        else {"enabled": _ast_model is not None, "focus": focus, "tags": [], "category": "silent", "label": "Too quiet", "groups": {}, "should_run_naturelm": False, "ast_ms": 0.0}
+    )
+    passed, reason = apply_gate(dsp, thresh_db=thresh_db, min_snr_db=min_snr_db, min_tonality=min_tonality, min_peak_ratio=min_peak_ratio)
+    dsp["active"] = passed
+    dsp["gate_reason"] = reason
+
+    species, raw_guess, call_type_key, call_type_label, caption = "", "", "", "", ""
+    wiki = {"title": "", "image": None, "summary": "", "url": None}
+    conf_info = {"conf": 0.0, "min_prob": 0.0, "first_prob": 0.0}
+    naturelm_ms = 0.0
+    is_animal = False
+    low_conf = False
+    decision = "no_signal"
+    abstain_reason = None
+
+    if focus in ("babies", "humans"):
+        caption = ast_info["label"] if is_audible else "Too quiet"
+        decision = "accepted" if is_audible else "no_signal"
+    elif ast_info["enabled"] and ast_info["category"] == "non_animal":
+        caption = ast_info["label"]
+        decision = "no_signal"
+        abstain_reason = "ast_non_animal"
+    elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
+        t1 = time.perf_counter()
+        raw_guess, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
+        is_animal, species, low_conf, note = reconcile_animal_id(raw_guess, conf_info, ast_info, min_conf)
+        if is_animal:
+            decision = "accepted"
+            if note:
+                caption = note
+            elif mode == "full":
+                raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
+                call_type_key, call_type_label = normalize_call_type(raw_ct)
+                caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
+            else:
+                caption = species
+            wiki = lookup_species_card(species)
+        else:
+            caption = note
+            decision = "abstained" if low_conf else "no_signal"
+            abstain_reason = "below_min_conf" if low_conf else "no_animal_text"
+        naturelm_ms = (time.perf_counter() - t1) * 1000.0
+    else:
+        caption = reason
+        decision = "no_signal"
+        abstain_reason = "silent_or_broadband"
+
+    caller = local_caller.assign(dsp["peak_hz"], dsp["peak_rms_db"], active=is_animal)
+    ts_str = time.strftime("%H:%M:%S")
+    saved_file = None
+    if save_active and passed and is_animal:
+        try:
+            saved_file = save_clip_wav(
+                wav,
+                sr,
+                {"ts": ts_str, "caller": caller, "species": species, "confidence": conf_info, "ast": ast_info["tags"], "call_type": call_type_label, "caption": caption, "dsp": dsp},
+            )
+        except Exception:
+            saved_file = None
+
+    out = {
+        "focus": focus,
+        "decision": decision,
+        "abstain_reason": abstain_reason,
+        "label": species if is_animal else None,
+        "caller": caller,
+        "detected": is_animal,
+        "low_conf": low_conf,
+        "raw_guess": {"label": raw_guess, "min_prob": conf_info["min_prob"], "conf": conf_info["conf"]} if raw_guess else None,
+        "confidence": conf_info,
+        "min_conf_used": min_conf,
+        "ast": ast_info,
+        "skipped": not (passed and ast_info.get("should_run_naturelm", True)) if focus == "animals" else (not is_audible),
+        "species": species,
+        "call_type_key": call_type_key,
+        "call_type_label": call_type_label,
+        "caption": caption,
+        "wiki": wiki,
+        "dsp": dsp,
+        "infer_ms": round(naturelm_ms, 1),
+        "timing": {"ast_ms": ast_info.get("ast_ms", 0.0), "naturelm_ms": round(naturelm_ms, 1)},
+        "ts": ts_str,
+        "saved_file": saved_file,
+        "saved_clips": count_saved_clips(),
+    }
+    if item is not None:
+        all_passed = passed and ast_info.get("should_run_naturelm", True)
+        verdict = _score_test(item, is_animal, not all_passed, species, caption) if item.get("label") else ("detected" if is_animal else "blocked")
+        if item.get("label") and low_conf:
+            verdict = "abstained_noise" if item.get("category") == "Noise Control" else "abstained_unsure"
+        out["item"] = item
+        out["audio_url"] = p.get("audio_url", "")
+        out["verdict"] = verdict
+    return out
+
+
+def _get_queue() -> PriorityAudioQueue:
+    global _audio_queue
+    if _audio_queue is None:
+        _audio_queue = PriorityAudioQueue(
+            _execute_audio_job,
+            p0_max=16,
+            p1_max=48,
+            max_consecutive_p0=3,
+            max_ledger=500,
+            default_timeout_s=30.0,
+            start_worker=True,
+        )
+    return _audio_queue
+
+
+def _run_queued_sync(caller_id: str, payload: dict, *, priority: int = 1, session_id: str | None = None, timeout_s: float = 30.0) -> dict:
+    q = _get_queue()
+    try:
+        job, _, _ = q.submit(caller_id, payload, priority=priority, session_id=session_id, timeout_s=timeout_s)
+    except QueueFullError as e:
+        raise HTTPException(429, str(e), headers={"Retry-After": str(e.retry_after_s)})
+    done = job.event.wait(timeout=timeout_s)
+    if not done:
+        q.cancel_job(job.job_id, caller_id)
+        raise HTTPException(504, "Audio job timed out")
+    if job.status == "error":
+        raise HTTPException(500, (job.error or {}).get("message", "Audio worker failed"))
+    if job.status == "cancelled":
+        raise HTTPException(409, "Superseded by newer frame")
+    if job.status == "expired":
+        raise HTTPException(504, "Job expired in queue")
+    return job.result or {}
 
 
 def _is_safe_https_url(url: str, allowed_hosts: tuple[str, ...] | None = None) -> bool:
@@ -788,64 +996,12 @@ def _score_test(item: dict, detected: bool, skipped: bool, species: str, caption
 
 
 def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_conf: float = DEFAULT_MIN_PROB) -> dict:
-    # AST runs FIRST (~15 ms) on ANY non-silent sound (even broader human imitations & baby cries!)
-    local_floor = AmbientFloorTracker(floor_db=-48.0, initialized=True)
-    dsp = extract_dsp_features(wav, sr, floor_tracker=local_floor)
-    is_audible = dsp["peak_rms_db"] >= -42.0
-    ast_info = run_ast_mode(wav, sr, focus="animals") if is_audible else {"enabled": _ast_model is not None, "focus": "animals", "tags": [], "category": "silent", "label": "Too quiet", "groups": {}, "should_run_naturelm": False, "ast_ms": 0.0}
-    passed, reason = apply_gate(dsp, thresh_db=-42.0, min_snr_db=6.0, min_tonality=0.94, min_peak_ratio=1500.0)
-    dsp["active"] = passed
-    dsp["gate_reason"] = reason
-
-    species, raw_guess, call_type_key, call_type_label, caption = "", "", "", "", ""
-    conf_info = {"conf": 0.0, "min_prob": 0.0, "first_prob": 0.0}
-    wiki = {"title": "", "image": None, "summary": "", "url": None}
-    infer_ms = 0.0
-    is_animal = False
-    low_conf = False
-
-    if ast_info["enabled"] and ast_info["category"] == "non_animal":
-        caption = f"{ast_info['label']} (skipped wildlife model)"
-    elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
-        t1 = time.perf_counter()
-        raw_guess, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
-        is_animal, species, low_conf, note = reconcile_animal_id(raw_guess, conf_info, ast_info, min_conf)
-        if is_animal:
-            if note:
-                caption = note
-            else:
-                raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
-                call_type_key, call_type_label = normalize_call_type(raw_ct)
-                caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
-            wiki = lookup_species_card(species)
-        else:
-            caption = note
-        infer_ms = (time.perf_counter() - t1) * 1000.0
-    else:
-        caption = reason
-
-    all_passed = passed and ast_info.get("should_run_naturelm", True)
-    verdict = _score_test(item, is_animal, not all_passed, species, caption) if item.get("label") else ("detected" if is_animal else "blocked")
-    if item.get("label") and low_conf:
-        verdict = "abstained_noise" if item.get("category") == "Noise Control" else "abstained_unsure"
-    return {
-        "item": item,
-        "audio_url": audio_url,
-        "skipped": not all_passed,
-        "low_conf": low_conf,
-        "raw_guess": raw_guess,
-        "confidence": conf_info,
-        "ast": ast_info,
-        "detected": is_animal,
-        "species": species,
-        "call_type_key": call_type_key,
-        "call_type_label": call_type_label,
-        "caption": caption,
-        "wiki": wiki,
-        "dsp": dsp,
-        "infer_ms": round(infer_ms, 1),
-        "verdict": verdict,
-    }
+    return _run_queued_sync(
+        "test-lab",
+        {"wav": wav, "sample_rate": sr, "focus": "animals", "mode": "full", "min_conf": min_conf, "stateless": True, "item": item, "audio_url": audio_url},
+        priority=1,
+        timeout_s=45.0,
+    )
 
 
 def _fetch_random_inaturalist(taxon: str, min_conf: float) -> dict:
@@ -954,10 +1110,115 @@ def download_dataset():
 
 
 @app.post("/reset_callers")
-async def reset_callers():
-    _tracker.reset()
-    _floor.reset()
+async def reset_callers(req: Request):
+    sid = None
+    try:
+        body = await req.json()
+        sid = body.get("session_id")
+    except Exception:
+        pass
+    _floor_store.reset_key("ui", sid)
+    _caller_store.reset_key("ui", sid)
     return {"ok": True}
+
+
+# --- PRIVATE AGENT QUEUE API (loopback/SSH or X-Clover-Key only!) ---
+@app.post("/v1/jobs", status_code=202)
+async def v1_submit_job(req: Request):
+    caller_id = _require_private_or_key(req)
+    body = await req.json()
+    has_pcm = bool(body.get("pcm_f32_b64"))
+    has_clip = bool(body.get("clip_id"))
+    if has_pcm == has_clip:
+        raise HTTPException(400, {"code": "INVALID_AUDIO", "message": "Provide exactly one of pcm_f32_b64 or clip_id", "retryable": False})
+
+    focus = body.get("focus", "animals")
+    if focus not in ("animals", "babies", "humans"):
+        raise HTTPException(400, {"code": "INVALID_AUDIO", "message": "Invalid focus", "retryable": False})
+
+    if has_clip:
+        fpath = _resolve_clip_path(str(body["clip_id"]))
+        wav, sr = _read_wav_f32(fpath)
+    else:
+        pcm_b64 = body["pcm_f32_b64"]
+        if not isinstance(pcm_b64, str) or len(pcm_b64) > (MAX_ANALYZE_PCM_BYTES * 4 // 3 + 16):
+            raise HTTPException(413, {"code": "CLIP_TOO_LONG", "message": "Audio payload too large", "retryable": False})
+        sr = int(body.get("sample_rate", 16000))
+        if not (8000 <= sr <= 96000):
+            raise HTTPException(400, {"code": "INVALID_AUDIO", "message": "sample_rate out of bounds", "retryable": False})
+        try:
+            raw = base64.b64decode(pcm_b64, validate=True)
+        except Exception:
+            raise HTTPException(400, {"code": "INVALID_AUDIO", "message": "Invalid base64 audio", "retryable": False})
+        if len(raw) == 0 or len(raw) > MAX_ANALYZE_PCM_BYTES or (len(raw) % 4 != 0):
+            raise HTTPException(400, {"code": "INVALID_AUDIO", "message": "Invalid PCM length", "retryable": False})
+        wav = np.frombuffer(raw, dtype=np.float32).copy()
+        if not np.all(np.isfinite(wav)):
+            raise HTTPException(400, {"code": "INVALID_AUDIO", "message": "Audio contains NaN/Inf", "retryable": False})
+
+    if wav.size / max(1, sr) > 25.0:
+        raise HTTPException(413, {"code": "CLIP_TOO_LONG", "message": "Audio duration exceeds 25s", "retryable": False})
+
+    prio = int(body.get("priority", 1))
+    if prio not in (0, 1):
+        raise HTTPException(400, {"code": "PRIORITY_FORBIDDEN", "message": "priority must be 0 or 1", "retryable": False})
+
+    q = _get_queue()
+    try:
+        job, pos, deduped = q.submit(
+            caller_id,
+            {
+                "wav": wav,
+                "sample_rate": sr,
+                "focus": focus,
+                "mode": "species" if body.get("mode") == "species" else "full",
+                "min_conf": max(0.0, min(0.99, float(body.get("min_conf", DEFAULT_MIN_PROB)))),
+                "stateless": not bool(body.get("session_id")),
+                "save_active": False,
+            },
+            priority=prio,
+            session_id=body.get("session_id"),
+            idempotency_key=body.get("idempotency_key"),
+            timeout_s=min(60.0, max(1.0, float(body.get("timeout_ms", 30000)) / 1000.0)),
+        )
+    except QueueFullError as e:
+        raise HTTPException(429, {"code": "QUEUE_FULL", "message": str(e), "retryable": True}, headers={"Retry-After": str(e.retry_after_s)})
+
+    return {"job_id": job.job_id, "status": job.status, "priority": job.priority, "position": pos, "deduped": deduped}
+
+
+@app.get("/v1/jobs/{job_id}")
+async def v1_get_job(job_id: str, req: Request):
+    caller_id = _require_private_or_key(req)
+    j = _get_queue().get_job(job_id, caller_id)
+    if j is None:
+        raise HTTPException(404, "Job not found")
+    return j.to_public_dict()
+
+
+@app.get("/v1/jobs")
+async def v1_list_jobs(req: Request, status: str | None = None):
+    caller_id = _require_private_or_key(req)
+    return {"jobs": _get_queue().list_jobs(caller_id, status=status)}
+
+
+@app.delete("/v1/jobs/{job_id}")
+async def v1_cancel_job(job_id: str, req: Request):
+    caller_id = _require_private_or_key(req)
+    j = _get_queue().cancel_job(job_id, caller_id)
+    if j is None:
+        raise HTTPException(404, "Job not found")
+    return j.to_public_dict()
+
+
+@app.get("/v1/metrics")
+async def v1_metrics(req: Request):
+    _require_private_or_key(req)
+    m = _get_queue().metrics()
+    m["vram_allocated_mb"] = round(torch.cuda.memory_allocated() / 1e6, 1) if torch.cuda.is_available() else 0.0
+    m["vram_peak_mb"] = round(torch.cuda.max_memory_allocated() / 1e6, 1) if torch.cuda.is_available() else 0.0
+    m["active_sessions"] = len(_floor_store)
+    return m
 
 
 @app.get("/api/test_samples")
@@ -1092,91 +1353,27 @@ async def analyze(req: Request):
     if not np.all(np.isfinite(wav)):
         raise HTTPException(400, "Audio contains NaN/Inf")
 
-    def _work():
-        t0 = time.perf_counter()
-        dsp = extract_dsp_features(wav, sr)
-        is_audible = dsp["peak_rms_db"] >= thresh_db
-        ast_info = run_ast_mode(wav, sr, focus=focus) if is_audible else {"enabled": _ast_model is not None, "focus": focus, "tags": [], "category": "silent", "label": "Too quiet", "groups": {}, "should_run_naturelm": False, "ast_ms": 0.0}
-        passed, reason = apply_gate(dsp, thresh_db=thresh_db, min_snr_db=min_snr_db, min_tonality=min_tonality, min_peak_ratio=min_peak_ratio)
-        dsp["active"] = passed
-        dsp["gate_reason"] = reason
-
-        species, call_type_key, call_type_label, caption = "", "", "", ""
-        wiki = {"title": "", "image": None, "summary": "", "url": None}
-        conf_info = {"conf": 0.0, "min_prob": 0.0, "first_prob": 0.0}
-        infer_ms = 0.0
-        is_animal = False
-        low_conf = False
-
-        if focus in ("babies", "humans"):
-            # Dedicated 15 ms AudioSet-527 mode — NEVER touches NatureLM-audio (zero bird hallucinations!)
-            caption = ast_info["label"] if is_audible else "Too quiet"
-        elif ast_info["enabled"] and ast_info["category"] == "non_animal":
-            caption = ast_info["label"]
-        elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
-            t1 = time.perf_counter()
-            try:
-                raw_sp, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
-                is_animal, species, low_conf, note = reconcile_animal_id(raw_sp, conf_info, ast_info, min_conf)
-                if is_animal:
-                    if note:
-                        caption = note
-                    elif mode == "full":
-                        raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
-                        call_type_key, call_type_label = normalize_call_type(raw_ct)
-                        caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
-                    else:
-                        caption = species
-                else:
-                    caption = note
-            except Exception:
-                caption = "Inference failed — please try again"
-                species = ""
-                is_animal = False
-            infer_ms = (time.perf_counter() - t1) * 1000.0
-            if is_animal and species:
-                wiki = lookup_species_card(species)
-        else:
-            caption = reason
-
-        caller = _tracker.assign(dsp["peak_hz"], dsp["peak_rms_db"], active=is_animal)
-        ts_str = time.strftime("%H:%M:%S")
-        saved_file = None
-        if save_active and passed and is_animal:
-            try:
-                saved_file = save_clip_wav(
-                    wav,
-                    sr,
-                    {"ts": ts_str, "caller": caller, "species": species, "confidence": conf_info, "ast": ast_info["tags"], "call_type": call_type_label, "caption": caption, "dsp": dsp},
-                )
-            except Exception:
-                saved_file = None
-
-        return {
-            "focus": focus,
-            "caller": caller,
-            "detected": is_animal,
-            "low_conf": low_conf,
-            "confidence": conf_info,
-            "ast": ast_info,
-            "skipped": not passed if focus == "animals" else (not is_audible),
-            "species": species,
-            "call_type_key": call_type_key,
-            "call_type_label": call_type_label,
-            "caption": caption,
-            "wiki": wiki,
-            "dsp": dsp,
-            "infer_ms": round(infer_ms, 1),
-            "total_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            "ts": ts_str,
-            "saved_file": saved_file,
-            "saved_clips": count_saved_clips(),
-        }
-
-    return JSONResponse(await asyncio.to_thread(_work))
+    # Public /analyze is ALWAYS server-forced P0 (ignores any client priority field!)
+    session_id = str(body.get("session_id", "default"))[:64]
+    payload = {
+        "wav": wav,
+        "sample_rate": sr,
+        "focus": focus,
+        "mode": mode,
+        "thresh_db": thresh_db,
+        "min_snr_db": min_snr_db,
+        "min_tonality": min_tonality,
+        "min_peak_ratio": min_peak_ratio,
+        "min_conf": min_conf,
+        "save_active": save_active,
+        "stateless": False,
+    }
+    return JSONResponse(await asyncio.to_thread(_run_queued_sync, "ui", payload, priority=0, session_id=session_id, timeout_s=30.0))
 
 
 if __name__ == "__main__":
+    _acquire_single_worker_lock()
     load_ast()
     load_naturelm()
-    uvicorn.run(app, host="0.0.0.0", port=8080, log_level="warning")
+    _get_queue()
+    uvicorn.run(app, host="0.0.0.0", port=8080, workers=1, log_level="warning")

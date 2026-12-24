@@ -483,6 +483,11 @@
     let audioCtx = null, stream = null, workNode = null, analyser = null, gainNode = null, hpNode = null;
     let running = false, inFlight = false, pcmBuf = [], rafId = null;
     let activeFocus = 'animals'; // 'animals' | 'babies' | 'humans'
+    const sessionId = sessionStorage.getItem('clover_sid') || (() => {
+      const id = 's_' + Math.random().toString(36).slice(2, 12);
+      sessionStorage.setItem('clover_sid', id);
+      return id;
+    })();
     const history = [];
     const specCtx = document.getElementById('spec').getContext('2d');
 
@@ -664,6 +669,7 @@
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             focus: reqFocus,
+            session_id: sessionId,
             pcm_f32_b64: f32ToB64(f32_16k), sample_rate: 16000,
             mode: document.getElementById('modeSel').value,
             force: false,
