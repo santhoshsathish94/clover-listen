@@ -201,3 +201,12 @@
   - **Awareness (`stack_status.py`):** Added `0B` multi-layer status checker covering Audio Node (4 models + device VRAM), WASM edge gate, `PriorityAudioQueue`, Reasoning Node (`slots`/`prefix_cache`/`memory_db`), and local git worktrees (zero hardcoded hosts/secrets).
   - **Global rule updated:** Recorded "Always Keep the Full Clover Stack Active" in user `GEMINI.md` (kept `AGENTS.md` universal).
 - **Honest gap noted:** Global `clover-hg-engineer.md` runs read-only in this harness; registered write-enabled `clover-engineer-exec` for live session worktree execution. PostgreSQL MVCC multi-host DB is not started yet (single-node SQLite FTS5 WAL active).
+
+## Cycle 14: Self-Demonstrating Sample Bar, Tamil `H2` Proof & 4-Slot Bridge Validation (2026-12-24)
+- **Built by write-enabled `clover-engineer-exec` inside `role/engineer` worktree & audited by `clover-reviewer` (`SHIP WITH CAVEATS`):**
+  - Added strict `DEMO_CLIPS` allowlist + `_resolve_demo_path()` (`.is_relative_to()`, symlink/traversal block) + `GET /api/demo_clips` + rate-limited `GET /api/demo_audio/{demo_id}`.
+  - Added Clover Botanical Light **"Try a real sample"** pill bar on `Animals`, `Babies`, and `Humans` routing real WAV recordings straight through `sendChunk(f32_16k, true)` (`91 KB` WASM edge gate → `POST /analyze` → `PriorityAudioQueue` → live cards) with `<audio>` playback + dual-path WAV decoding (`decodeAudioData` + pure-JS RIFF/WAVE fallback).
+  - Applied all 5 reviewer polish/honesty items: `sendChunk` boolean return + synchronous `stop()` race reset, clear `_lastHumanSpeech` on demo click, removed final `"0B"` UI label (`Local DSP`), updated English `IEMOCAP` caveat for non-English/chanting prosody, relabeled `ta_speech` as `"Tamil Chant"`, and `if (fmt) break;` in WAV parser.
+- **Verified live across Node A & Node B (`--memory-db` ON):**
+  - **Real multi-word Tamil (`File:திருப்பல்லாண்டு தமிழ்.ogg`, `8.0 s`):** `H1=270.7 Hz`, `H2=ok lang=ta (73.6%) nsp=0.54` (`639.1 ms`, real Tamil Unicode transcript!), `H3='Angry (60%)'` (honest English `IEMOCAP` chanting caveat!).
+  - **`agent_bridge.py` (`8` opaque blind clips, `4` concurrent slots, `20.20 s` wall):** **`schema_ok=8/8`**, **`prefix_hit=7/8`**, **`slots 2-2-2-2`**, Node A **`jobs_done=9, jobs_error=0`**, `0` FP, `0` wrong species.
