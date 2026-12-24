@@ -192,3 +192,12 @@
   - `index.html`: Tab-aware header & hidden wildlife controls on `Babies`/`Humans`, auto-stop mic on `Test Lab`, inline error banners, privacy notice, `2×2`/1-col mobile `390px` layout, `AbortController` + `audioCtx.onstatechange` + `track.onended`, `91 KB` unified copy, `onerror` on images, rotating chevrons, `btnRunAll` lock & progress, relaxed WASM edge silence threshold (`~-54 dB`).
   - `agent_bridge.py`: Strict JSON schema + enum + grounding validation, per-run `idempotency_key`, `DELETE` on timeout, per-future error isolation, env-only `CLOVER_AGENT_KEY`.
   - `requirements.txt` & `README.md`: Added `faster-whisper>=1.2.1` and brought docs up to deployed 4-tab reality.
+
+## Cycle 13: Full Clover Stack Activated (`--memory-db`, Worktrees, `91 KB` WASM, Stack Probe) (2026-12-24)
+- **What was activated:**
+  - **Persistence (`hg4 serve --memory-db`):** Restarted Node B (`Qwen4-35B-HG4`, `slots=4`, `prefix_cache=True`, `READY in 8s`) with SQLite FTS5 WAL memory (`memory.db`, secret redaction + `supersedes_id` belief-collapse). Verified `N = 1` recall + session isolation: `mem_probe_a` recalled `CLOVER_PINE_4721`, `mem_probe_b` returned `UNKNOWN` (`total_active_rows=6, probe_a=4, probe_b=2`).
+  - **Isolated per-role `git worktree`s:** Created `role/engineer` and `role/reviewer` worktrees off `master` (`93c758f`).
+  - **Edge gate (`91 KB` `clover-gates.wasm`):** Kept permanently active as part of the standard stack (`HTTP 200`, `cache-control: public, max-age=86400`, `0` errors).
+  - **Awareness (`stack_status.py`):** Added `0B` multi-layer status checker covering Audio Node (4 models + device VRAM), WASM edge gate, `PriorityAudioQueue`, Reasoning Node (`slots`/`prefix_cache`/`memory_db`), and local git worktrees (zero hardcoded hosts/secrets).
+  - **Global rule updated:** Recorded "Always Keep the Full Clover Stack Active" in user `GEMINI.md` (kept `AGENTS.md` universal).
+- **Honest gap noted:** Global `clover-hg-engineer.md` runs read-only in this harness; registered write-enabled `clover-engineer-exec` for live session worktree execution. PostgreSQL MVCC multi-host DB is not started yet (single-node SQLite FTS5 WAL active).
