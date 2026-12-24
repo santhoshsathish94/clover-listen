@@ -81,11 +81,12 @@ _device = "cuda" if torch.cuda.is_available() else "cpu"
 
 AST_MODEL_ID = os.environ.get("AST_MODEL_ID", "MIT/ast-finetuned-audioset-10-10-0.4593")
 
-# Broad AudioSet-527 category matchers (used BEFORE NatureLM-audio!)
-HUMAN_LABELS = ("speech", "conversation", "narration", "babbling", "whistl", "hum", "singing", "laughter", "giggle", "screaming", "shout", "yell", "whisper", "cough", "sneeze", "snort")
-BABY_LABELS = ("baby cry", "infant cry", "babbling", "baby laughter", "crying, sobbing")
+# Broad AudioSet-527 category matchers (honest high-confidence routing only — no guessed "imitation" stories!)
+HUMAN_LABELS = ("speech", "conversation", "narration", "laughter", "giggle", "screaming", "shout", "yell", "whisper", "cough", "sneeze", "snort")
+BABY_PLAY_LABELS = ("babbling", "baby laughter", "giggle", "chuckle", "coo")
+BABY_CRY_LABELS = ("baby cry", "infant cry", "crying, sobbing")
 ANIMAL_LABELS = ("animal", "bird", "crow", "caw", "fowl", "chicken", "rooster", "duck", "goose", "owl", "pigeon", "dove", "chirp", "tweet", "squawk", "frog", "croak", "toad", "cricket", "insect", "bee", "cicada", "cat", "meow", "purr", "dog", "bark", "howl", "growl", "wolf", "whale", "dolphin", "horse", "cow", "cattle", "sheep", "goat", "pig", "monkey", "wildlife", "wild animals", "domestic animals")
-NON_ANIMAL_LABELS = ("music", "musical instrument", "guitar", "piano", "drum", "marimba", "jazz", "rock", "pop music", "hip hop", "electronic music", "vehicle", "car", "traffic", "truck", "motorcycle", "siren", "alarm", "horn", "airplane", "helicopter", "train", "subway", "gunshot", "explosion", "artillery", "water", "stream", "waterfall", "rain", "wind", "white noise", "pink noise", "static", "waterfall", "television", "radio")
+NON_ANIMAL_LABELS = ("music", "musical instrument", "guitar", "piano", "drum", "marimba", "jazz", "rock", "pop music", "hip hop", "electronic music", "vehicle", "car", "traffic", "truck", "motorcycle", "siren", "alarm", "horn", "airplane", "helicopter", "train", "subway", "gunshot", "explosion", "artillery", "water", "stream", "waterfall", "rain", "wind", "white noise", "pink noise", "static", "television", "radio")
 
 
 class AmbientFloorTracker:
@@ -448,28 +449,39 @@ def run_ast_tags(wav: np.ndarray, sr: int = 16000, top_k: int = 5) -> dict:
                 best_l, best_p = t["label"], t["prob"]
         return best_l, best_p
 
-    baby_l, baby_p = _max_match(BABY_LABELS)
+    cry_l, cry_p = _max_match(BABY_CRY_LABELS)
+    play_l, play_p = _max_match(BABY_PLAY_LABELS)
     human_l, human_p = _max_match(HUMAN_LABELS)
     animal_l, animal_p = _max_match(ANIMAL_LABELS)
     non_l, non_p = _max_match(NON_ANIMAL_LABELS)
 
-    # Human imitating an animal (both speech/whistle + animal sound present!)
-    if baby_p >= 0.25:
-        return {"enabled": True, "tags": tags, "category": "baby", "label": f"Infant sound: {baby_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    if human_p >= 0.20 and animal_p >= 0.15 and "whistl" not in human_l.lower():
-        return {"enabled": True, "tags": tags, "category": "imitation", "label": f"Human imitating {animal_l}?", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    # Clear non-animal (music, vehicle, stream, siren, etc.) with no strong animal cue
+    # 1. Animal sounds ALWAYS go to NatureLM-audio (even if people talk nearby — never claim "imitation"!)
+    if animal_p >= 0.20:
+        return {
+            "enabled": True,
+            "tags": tags,
+            "category": "animal",
+            "label": animal_l,
+            "should_run_naturelm": True,
+            "ast_ms": round(ast_ms, 1),
+        }
+    # 2. Separate playful baby vocalizations vs clear crying (require strong separation, never collapse!)
+    if play_p >= 0.35 and play_p >= cry_p:
+        return {"enabled": True, "tags": tags, "category": "baby_play", "label": f"Playful / {play_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+    if cry_p >= 0.55 and cry_p > play_p * 1.8:
+        return {"enabled": True, "tags": tags, "category": "baby_cry", "label": f"Possible crying ({int(cry_p*100)}%)", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
+    # 3. Clear non-animal (music, vehicle, stream, siren, static) when no animal clue is present
     if non_p >= 0.22 and animal_p < 0.20:
         return {"enabled": True, "tags": tags, "category": "non_animal", "label": f"Non-animal: {non_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    # Pure human speech / laughter / cough (NOT whistling, so whistling birds like Asian Koel still pass!)
-    if human_p >= 0.30 and animal_p < 0.15 and "whistl" not in human_l.lower():
+    # 4. Clear human speech / laughter when no animal clue is present
+    if human_p >= 0.45 and animal_p < 0.15:
         return {"enabled": True, "tags": tags, "category": "human", "label": f"Human: {human_l}", "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
-    # Animal / bird / frog / cat / dog detected (or uncertain -> let NatureLM + 80% min_prob decide)
+    # 5. Otherwise show honest raw AudioSet clues & let NatureLM + 80% weakest-token gate decide
     return {
         "enabled": True,
         "tags": tags,
-        "category": "animal" if animal_p >= 0.15 else "uncertain",
-        "label": animal_l if animal_p >= 0.15 else (tags[0]["label"] if tags else ""),
+        "category": "uncertain",
+        "label": tags[0]["label"] if tags else "",
         "should_run_naturelm": True,
         "ast_ms": round(ast_ms, 1),
     }
@@ -707,7 +719,7 @@ def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_c
     is_animal = False
     low_conf = False
 
-    if ast_info["enabled"] and ast_info["category"] in ("baby", "imitation", "human", "non_animal"):
+    if ast_info["enabled"] and ast_info["category"] in ("baby_play", "baby_cry", "human", "non_animal"):
         caption = f"{ast_info['label']} (skipped wildlife model)"
     elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
         t1 = time.perf_counter()
@@ -1008,7 +1020,7 @@ async def analyze(req: Request):
         is_animal = False
         low_conf = False
 
-        if ast_info["enabled"] and ast_info["category"] in ("baby", "imitation", "human", "non_animal"):
+        if ast_info["enabled"] and ast_info["category"] in ("baby_play", "baby_cry", "human", "non_animal"):
             caption = ast_info["label"]
         elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
             t1 = time.perf_counter()

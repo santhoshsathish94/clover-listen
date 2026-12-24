@@ -72,3 +72,16 @@
 ### What Did Not Work
 - `Gray Wolf` (`YELLWolfvCar`) was gated as `Non-animal: Car passing by` (`23 ms`) — AST picked up the actual vehicle in the recording stronger than the distant wolf howl.
 - Human imitation accuracy (`Speech + Meow/Bark` threshold `0.20 / 0.15`) has **not** yet been tested against recorded real human-imitation audio — needs user mic test (`N = 1`) to calibrate cleanly.
+
+## Cycle 4: Real-Room Field Test Caught Overconfident AST Heuristics (2026-12-24)
+
+### What Did Not Work (Live User Feedback)
+1. **Fake `"Human imitating X?"` rule (`human>=0.20 & animal>=0.15`):** Distant background speech caused real animal calls to be falsely labeled as human imitation. AudioSet-527 cannot distinguish *human imitating an animal* from *real animal + someone talking nearby*.
+2. **Low `baby_p>=0.25` threshold:** Adult falsetto / playful squeaks tripped `"Infant sound: Baby cry"`.
+3. **Single collapsed `BABY_LABELS` bucket:** Playful baby sounds (`babbling`, `baby laughter`, `giggle`, `coo`) got collapsed into `"crying"`.
+
+### Fix Applied
+- **Removed `"imitation"` label completely** — never invent stories AST cannot prove.
+- **Animals ALWAYS route to `NatureLM-audio`** when `animal_p >= 0.20` (even with nearby speech), gated by `min_prob >= 0.80`.
+- **Separated `baby_play` vs `baby_cry`** (`play_p >= 0.35` wins playful; `cry_p >= 0.55` AND `> 1.8× play_p` required before saying `"Possible crying"`).
+- **Show raw top-3 AST tags (`Label % · Label % · Label %`)** directly on the UI so the human sees honest evidence instead of hidden heuristics.

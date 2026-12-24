@@ -633,12 +633,12 @@
         else {
           const astCat = d.ast && d.ast.category;
           const astTags = (d.ast && d.ast.tags && d.ast.tags.length)
-            ? ' · AST: ' + d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(', ')
+            ? d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(' · ')
             : '';
-          if (astCat === 'baby' || astCat === 'imitation' || astCat === 'human' || astCat === 'non_animal') {
-            setHero('noise', `${astCat.replace('_',' ')} · ${d.ts}`, d.ast.label || d.caption, `15 ms AudioSet-527 detector${astTags}`);
+          if (astCat === 'baby_play' || astCat === 'baby_cry' || astCat === 'human' || astCat === 'non_animal') {
+            setHero('noise', `${astCat.replace('_',' ')} · ${d.ts}`, d.ast.label || d.caption, astTags || '15 ms AudioSet-527 clue');
           } else {
-            setHero('noise', `Ignored · ${d.ts}`, 'No animal calling', `${d.caption}${astTags}`);
+            setHero('noise', `Ignored · ${d.ts}`, 'No clear wildlife call', astTags ? `${d.caption} · ${astTags}` : d.caption);
           }
         }
       } catch (e) {
@@ -804,7 +804,7 @@
         ? ' · AST: ' + d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(', ')
         : '';
       document.getElementById('trPred').textContent = d.detected ? (d.species || 'Detected')
-        : (d.ast && (d.ast.category === 'baby' || d.ast.category === 'imitation' || d.ast.category === 'human' || d.ast.category === 'non_animal'))
+        : (d.ast && (d.ast.category === 'baby_play' || d.ast.category === 'baby_cry' || d.ast.category === 'human' || d.ast.category === 'non_animal'))
           ? d.ast.label
           : (d.low_conf ? 'Stayed silent (unsure)' : 'Ignored (wind/noise)');
       document.getElementById('trCallPill').innerHTML = (d.detected && d.call_type_label)
