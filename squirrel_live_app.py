@@ -1084,6 +1084,14 @@ async def index():
     return HTMLResponse(UI_HTML)
 
 
+@app.get("/static/clover-gates.wasm")
+async def serve_clover_wasm():
+    wpath = Path(__file__).with_name("static") / "clover-gates.wasm"
+    if not wpath.exists():
+        raise HTTPException(404, "WASM edge gate not installed")
+    return FileResponse(str(wpath), media_type="application/wasm")
+
+
 @app.get("/health")
 async def health():
     vram = torch.cuda.memory_allocated() / 1e6 if torch.cuda.is_available() else 0

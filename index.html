@@ -331,9 +331,12 @@
         </div>
         <canvas id="spec" height="112"></canvas>
         <div class="spec-hint">
-          <span>Low (frogs / owls)</span>
+          <span>Low (0–2 kHz)</span>
           <span id="liveHz">Waiting for mic…</span>
-          <span>High (birds / squirrels)</span>
+          <span>High (2–8 kHz)</span>
+        </div>
+        <div id="wasmStatus" style="margin-top:7px; font-size:10.5px; color:var(--subtle); text-align:center;">
+          Edge gate: loading Clover 93 KB WASM…
         </div>
       </div>
 
@@ -659,8 +662,57 @@
       }).join('');
     }
 
+    let cloverWasm = null, cloverWasmFrame = 0;
+
+    async function initCloverWasm() {
+      const el = document.getElementById('wasmStatus');
+      try {
+        const t0 = performance.now();
+        const resp = await fetch('/static/clover-gates.wasm');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const bytes = await resp.arrayBuffer();
+        const { instance } = await WebAssembly.instantiate(bytes, {});
+        cloverWasm = instance.exports;
+        cloverWasm.clover_3d_reset();
+        const ms = (performance.now() - t0).toFixed(1);
+        el.textContent = `Clover WASM edge gate ready · ${(bytes.byteLength/1024).toFixed(0)} KB · loaded in ${ms} ms`;
+      } catch (e) {
+        cloverWasm = null;
+        el.textContent = 'Edge gate: server-side 0B mode (WASM unavailable)';
+      }
+    }
+
+    function runCloverWasmEdge(f32_16k) {
+      if (!cloverWasm) return null;
+      const t0 = performance.now();
+      // Feed last 1024 samples into Clover's 16 kHz audio ring buffer & step Cycle 50 gate
+      const audPtr = cloverWasm.clover_3d_get_audio_in();
+      const memF32 = new Float32Array(cloverWasm.memory.buffer, audPtr, 1024);
+      const tail = f32_16k.length >= 1024 ? f32_16k.subarray(f32_16k.length - 1024) : f32_16k;
+      memF32.fill(0);
+      memF32.set(tail);
+      cloverWasm.clover_3d_step_frame(cloverWasmFrame++, 16000.0);
+      const posePtr = cloverWasm.clover_3d_get_cam_pose();
+      const pose = new Float32Array(cloverWasm.memory.buffer, posePtr, 8);
+      const rms = pose[5], estHz = pose[6], gate19 = pose[7];
+      const ms = performance.now() - t0;
+      document.getElementById('wasmStatus').textContent =
+        `Clover WASM edge: ${ms.toFixed(2)} ms · rms=${rms.toFixed(3)} · est=${Math.round(estHz)} Hz · gate19=0x${(gate19>>>0).toString(16)}`;
+      return { rms, estHz, gate19, ms };
+    }
+
+    initCloverWasm();
+
     async function sendChunk(f32_16k) {
       if (inFlight) return;
+      const edge = runCloverWasmEdge(f32_16k);
+      // Fast client-side silence skip (zero network upload, zero GPU queue load!)
+      let peakAbs = 0;
+      for (let i = 0; i < f32_16k.length; i++) { const a = Math.abs(f32_16k[i]); if (a > peakAbs) peakAbs = a; }
+      if (edge && peakAbs < 0.008 && edge.rms < 0.005) {
+        if (running) setStatus('Listening', 'listen');
+        return;
+      }
       inFlight = true;
       const reqFocus = activeFocus;
       setStatus('Checking…', 'busy');
