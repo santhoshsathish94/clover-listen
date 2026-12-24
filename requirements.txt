@@ -1,4 +1,4 @@
-# Minimal CUDA dependencies for Clover Wildlife Listener (NatureLM-audio)
+# Minimal CUDA dependencies for Clover Listen (NatureLM-audio + AST + Whisper + SER)
 # Install PyTorch first for your CUDA version, e.g.:
 #   pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.6.0 torchaudio==2.6.0
 transformers==4.46.3
@@ -18,3 +18,5 @@ google-cloud-storage
 fastapi
 uvicorn
 python-multipart
+# Humans tab H2 multilingual ASR (numpy input bypasses PyAV metadata_errors quirk in av>=19)
+faster-whisper>=1.2.1

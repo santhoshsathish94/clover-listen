@@ -67,41 +67,45 @@ class AudioJob:
 
 
 class SessionTrackerStore:
-    """Thread-affine LRU+TTL store (accessed strictly from the single GPU worker thread)."""
+    """Thread-safe bounded LRU+TTL store keyed by (caller_id, session_id)."""
 
     def __init__(self, factory: Callable[[], Any], max_sessions: int = 64, ttl_s: float = 1800.0):
         self._factory = factory
         self._max = max_sessions
         self._ttl_s = ttl_s
         self._items: OrderedDict[tuple[str, str], tuple[float, Any]] = OrderedDict()
+        self._lock = threading.Lock()
 
     def get(self, caller_id: str, session_id: Optional[str]) -> Any:
         if not session_id:
             return self._factory()
         now = time.time()
-        # Evict expired entries
-        expired = [k for k, (ts, _) in self._items.items() if now - ts > self._ttl_s]
-        for k in expired:
-            self._items.pop(k, None)
-        key = (caller_id, session_id[:64])
-        if key in self._items:
-            _, obj = self._items.pop(key)
+        with self._lock:
+            expired = [k for k, (ts, _) in self._items.items() if now - ts > self._ttl_s]
+            for k in expired:
+                self._items.pop(k, None)
+            key = (caller_id, session_id[:64])
+            if key in self._items:
+                _, obj = self._items.pop(key)
+                self._items[key] = (now, obj)
+                return obj
+            if len(self._items) >= self._max:
+                self._items.popitem(last=False)
+            obj = self._factory()
             self._items[key] = (now, obj)
             return obj
-        if len(self._items) >= self._max:
-            self._items.popitem(last=False)
-        obj = self._factory()
-        self._items[key] = (now, obj)
-        return obj
 
     def reset_key(self, caller_id: str, session_id: Optional[str] = None):
-        if session_id is None:
-            self._items.clear()
-        else:
-            self._items.pop((caller_id, session_id[:64]), None)
+        with self._lock:
+            if session_id is None:
+                for k in [k for k in self._items if k[0] == caller_id]:
+                    self._items.pop(k, None)
+            else:
+                self._items.pop((caller_id, session_id[:64]), None)
 
     def __len__(self) -> int:
-        return len(self._items)
+        with self._lock:
+            return len(self._items)
 
 
 class PriorityAudioQueue:
@@ -165,11 +169,18 @@ class PriorityAudioQueue:
         if self._thread:
             self._thread.join(timeout=timeout)
 
+    def _release_p0_latest_locked(self, job: AudioJob):
+        if job.priority == 0 and job.session_id:
+            sk = (job.caller_id, job.session_id)
+            if self._p0_latest.get(sk) is job:
+                self._p0_latest.pop(sk, None)
+
     def _evict_terminal_locked(self, reserve: int = 0):
         now = time.time()
         stale = [jid for jid, j in self._jobs.items() if j.status in TERMINAL_STATES and now - j.finished_at > self._result_ttl_s]
         for jid in stale:
             j = self._jobs.pop(jid)
+            self._release_p0_latest_locked(j)
             if j.idempotency_key:
                 self._idem.pop((j.caller_id, j.idempotency_key), None)
         cap = max(0, self._max_ledger - reserve)
@@ -181,6 +192,7 @@ class PriorityAudioQueue:
             need = len(self._jobs) - cap
             for j in term[:need]:
                 self._jobs.pop(j.job_id, None)
+                self._release_p0_latest_locked(j)
                 if j.idempotency_key:
                     self._idem.pop((j.caller_id, j.idempotency_key), None)
 
@@ -214,6 +226,7 @@ class PriorityAudioQueue:
                 if prev is not None and prev.status == "queued" and not prev.cancelled:
                     prev.cancelled = True
                     prev.status = "cancelled"
+                    prev.payload = {}
                     prev.finished_at = now
                     prev.error = {"code": "CANCELLED", "message": "Superseded by newer mic frame", "retryable": False}
                     prev.event.set()
@@ -278,7 +291,9 @@ class PriorityAudioQueue:
             if j.status == "queued":
                 j.cancelled = True
                 j.status = "cancelled"
+                j.payload = {}
                 j.finished_at = time.time()
+                self._release_p0_latest_locked(j)
                 j.error = {"code": "CANCELLED", "message": "Cancelled by caller", "retryable": False}
                 j.event.set()
                 self._jobs_cancelled += 1
@@ -320,7 +335,9 @@ class PriorityAudioQueue:
                 now = time.time()
                 if job.deadline_at and now > job.deadline_at:
                     job.status = "expired"
+                    job.payload = {}
                     job.finished_at = now
+                    self._release_p0_latest_locked(job)
                     job.error = {"code": "TIMEOUT", "message": "Job deadline expired before dispatch", "retryable": True}
                     self._jobs_expired += 1
                     job.event.set()
@@ -340,6 +357,7 @@ class PriorityAudioQueue:
                     res["timing"]["queue_wait_ms"] = round(wait_ms, 1)
                     res["timing"]["exec_ms"] = round(exec_ms, 1)
                 with self._cv:
+                    job.payload = {}
                     job.result = res
                     job.status = "done"
                     job.finished_at = done_at
@@ -348,18 +366,17 @@ class PriorityAudioQueue:
                     self._latencies_ms.append(exec_ms)
                     if isinstance(res, dict) and res.get("decision") == "abstained":
                         self._abstentions += 1
-                    if job.priority == 0 and job.session_id:
-                        sk = (job.caller_id, job.session_id)
-                        if self._p0_latest.get(sk) is job:
-                            self._p0_latest.pop(sk, None)
+                    self._release_p0_latest_locked(job)
                     self._running_job_id = None
                     job.event.set()
             except Exception as e:
                 done_at = time.time()
                 code = "GPU_OOM" if "out of memory" in str(e).lower() else "INTERNAL_ERROR"
                 with self._cv:
+                    job.payload = {}
                     job.status = "error"
                     job.finished_at = done_at
+                    self._release_p0_latest_locked(job)
                     job.error = {"code": code, "message": "Audio worker failed", "retryable": (code != "GPU_OOM")}
                     self._jobs_error += 1
                     self._running_job_id = None

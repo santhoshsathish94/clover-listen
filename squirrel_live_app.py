@@ -16,11 +16,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import fcntl
+from collections import OrderedDict, deque
+from contextlib import asynccontextmanager
+try:
+    import fcntl
+except ImportError:  # Windows syntax/dev compatibility
+    fcntl = None
 import hmac
 import io
 import ipaddress
 import json
+import math
 import os
 import random
 import re
@@ -29,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -40,6 +47,7 @@ import numpy as np
 import torch
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.background import BackgroundTask
 import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,7 +77,10 @@ ALLOWED_EXTS = {".wav", ".mp3", ".ogg", ".oga", ".m4a", ".flac", ".webm"}
 MAX_UPLOAD_BYTES = 15_000_000
 MAX_ANALYZE_PCM_BYTES = 1_600_000  # ~25s @ 16 kHz float32
 MAX_SAVED_CLIPS = 500
-DEFAULT_MIN_PROB = 0.80  # Empirically calibrated: 9/9 right + woodcock >=0.910, 3/3 wrong <=0.471
+MAX_SAVED_BYTES = 100_000_000  # 100 MB disk cap
+MAX_WIKI_CACHE = 512
+DEFAULT_MIN_PROB = 0.80  # Empirically calibrated: 8/8 right + woodcock >=0.910, 3/3 wrong <=0.471
+PUBLIC_DATASET_ENABLED = os.environ.get("CLOVER_PUBLIC_DATASET", "0") == "1"
 
 PROMPT_SPECIES = "What is the common name for the focal species in the audio? Answer:"
 PROMPT_CALL_TYPE = (
@@ -78,7 +89,14 @@ PROMPT_CALL_TYPE = (
 )
 PROMPT_CAPTION = "Caption the audio, using the common name for any animal species."
 
-app = FastAPI()
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    if _audio_queue is not None:
+        _audio_queue.stop()
+
+
+app = FastAPI(lifespan=_lifespan)
 _model_lock = threading.Lock()
 _nature_model = None
 _nature_cfg = None
@@ -94,18 +112,96 @@ WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "small")
 SER_MODEL_ID = os.environ.get("SER_MODEL_ID", "superb/wav2vec2-base-superb-er")
 SER_LABELS = {"neu": "Neutral", "hap": "Happy", "ang": "Angry", "sad": "Sad"}
 
-# Broad AudioSet-527 category matchers (honest high-confidence routing only — no guessed "imitation" stories!)
-BABY_PLAY_LABELS = ("babbling", "baby laughter", "giggle", "chuckle", "coo")
-BABY_CRY_LABELS = ("baby cry", "infant cry", "crying, sobbing")
-ANIMAL_LABELS = (
-    "animal", "bird", "crow", "caw", "fowl", "chicken", "rooster", "duck", "goose", "owl",
-    "pigeon", "dove", "chirp", "tweet", "squawk", "frog", "croak", "toad", "amphibian",
-    "reptile", "cricket", "insect", "bee, wasp", "buzz", "cicada", "cat", "meow", "purr",
-    "dog", "bark", "howl", "growl", "wolf", "whale", "dolphin", "horse", "cow", "cattle",
-    "sheep", "goat", "pig", "monkey", "rodent", "squirrel", "mouse", "rat", "mammal",
-    "squeak", "chatter", "hiss", "wildlife", "wild animals", "domestic animals",
+# Exact word-boundary AudioSet-527 regex patterns (eliminates "crow"->"Crowd", "cat"->"Cattle", "coo"->"Coo" dove, "car"->"Cartoon"!)
+_ANIMAL_RE = re.compile(
+    r"\b(animal|animals|wild animals|domestic animals|pets|bird|birds|crow|caw|raven|fowl|chicken|rooster|duck|goose|owl|"
+    r"pigeon|dove|chirp|tweet|squawk|frog|croak|toad|amphibian|reptile|snake|lizard|cricket|insect|bee|wasp|buzz|"
+    r"cicada|cat|meow|purr|dog|bark|howl|growl|wolf|whale|dolphin|horse|cow|cattle|sheep|goat|pig|monkey|rodent|"
+    r"squirrel|mouse|rat|mammal|squeak|chatter|hiss|wildlife|crowing)\b"
 )
-NON_ANIMAL_LABELS = ("music", "musical instrument", "guitar", "piano", "drum", "marimba", "jazz", "rock", "pop music", "hip hop", "electronic music", "vehicle", "car", "traffic", "truck", "motorcycle", "siren", "alarm", "horn", "airplane", "helicopter", "train", "subway", "gunshot", "explosion", "artillery", "water", "stream", "waterfall", "rain", "wind", "white noise", "pink noise", "static", "television", "radio")
+_NON_ANIMAL_RE = re.compile(
+    r"\b(music|musical instrument|guitar|piano|drum|marimba|jazz|rock|pop music|hip hop|electronic music|singing|choir|"
+    r"vehicle|car|traffic|truck|motorcycle|siren|alarm|horn|airplane|helicopter|train|subway|gunshot|explosion|"
+    r"artillery|stream|waterfall|rain|wind|white noise|pink noise|static|television|radio|applause|clapping|buzzer)\b"
+)
+_MIMIC_RE = re.compile(
+    r"\b(meow|cat|bark|dog|howl|crow|caw|chirp|tweet|bird|rooster|moo|frog|croak|animal|domestic animals|wild animals)\b"
+)
+_HUMAN_ADULT_SPEECH_RE = re.compile(r"\b(speech|conversation|narration|monologue|whispering|whisper)\b")
+_HUMAN_NON_SPEECH_CONFLICT_RE = re.compile(
+    r"\b(child speech|singing|choir|humming|laughter|giggle|chuckle|snicker|chortle|baby cry|infant cry|crying|sobbing|wail|whimper|screaming|shout|yell|crowd|babbling|baby laughter)\b"
+)
+_BABY_PLAY_RE = re.compile(r"\b(babbling|baby laughter|giggle)\b")
+_BABY_LAUGH_RE = re.compile(r"\b(laughter|chuckle|snicker|chortle)\b")
+_BABY_CRY_RE = re.compile(r"\b(baby cry|infant cry|crying|sobbing|wail|whimper)\b")
+_BABY_BODY_RE = re.compile(r"\b(breathing|snort|cough|sneeze|yawn|hiccup)\b")
+_BABY_SPEECH_RE = re.compile(r"\b(speech|child speech|conversation|narration)\b")
+_BIO_WIKI_RE = re.compile(
+    r"\b(species|genus|family|bird|songbird|passerine|owl|crow|corvid|raven|grackle|sparrow|robin|finch|thrush|"
+    r"frog|treefrog|toad|amphibian|reptile|snake|lizard|turtle|insect|cicada|cricket|beetle|moth|butterfly|bee|wasp|"
+    r"mammal|rodent|squirrel|mouse|rat|bat|whale|dolphin|canid|wolf|fox|dog|feline|cat|wildcat|lynx|primate|monkey|"
+    r"chicken|rooster|junglefowl|fowl|duck|goose|woodpecker|woodcock|koel|bunting|fauna|wildlife|native to|endemic to)\b"
+)
+_GENERIC_NAME_WORDS = {
+    "common", "american", "european", "asian", "african", "indian", "northern", "southern", "eastern", "western",
+    "great", "greater", "lesser", "little", "small", "large", "giant", "green", "brown", "black", "white", "grey",
+    "gray", "blue", "red", "yellow", "golden", "silver", "spotted", "striped", "tailed", "billed", "winged", "headed",
+    "throated", "bellied", "backed", "footed", "crested", "crowned", "domestic", "wild", "house", "tree", "field",
+    "forest", "marsh", "rock", "sand", "snow", "water", "wood", "grass", "meadow", "river", "mountain", "sound", "music",
+}
+
+# Lightweight per-IP sliding-window rate limiter (0B DoS shield)
+class _RateLimiter:
+    def __init__(self):
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, limit: int, window_s: float = 60.0) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            dq = self._hits.setdefault(key, deque())
+            while dq and now - dq[0] > window_s:
+                dq.popleft()
+            if len(dq) >= limit:
+                return False
+            dq.append(now)
+            if len(self._hits) > 2048:
+                stale = [k for k, v in self._hits.items() if not v or now - v[-1] > window_s]
+                for k in stale[:512]:
+                    self._hits.pop(k, None)
+            return True
+
+
+_rate_limiter = _RateLimiter()
+
+
+def _client_ip(req: Request) -> str:
+    return (req.headers.get("cf-connecting-ip") or (req.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (req.client.host if req.client else "unknown"))[:64]
+
+
+def _check_rate(req: Request, bucket: str, limit: int, window_s: float = 60.0):
+    if not _rate_limiter.allow(f"{bucket}:{_client_ip(req)}", limit, window_s):
+        raise HTTPException(429, "Too many requests — slow down a moment.", headers={"Retry-After": "10"})
+
+
+def _bounded_float(val, default: float, lo: float, hi: float, name: str) -> float:
+    try:
+        x = float(val if val is not None else default)
+    except Exception:
+        raise HTTPException(400, f"Invalid {name}")
+    if not math.isfinite(x):
+        raise HTTPException(400, f"{name} must be finite")
+    return max(lo, min(hi, x))
+
+
+async def _read_json_dict(req: Request) -> dict:
+    try:
+        body = await req.json()
+    except Exception:
+        raise HTTPException(400, "Invalid JSON body")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "JSON body must be an object")
+    return body
 
 
 class AmbientFloorTracker:
@@ -166,44 +262,48 @@ class OnlineCallerTracker:
         self.counts.clear()
 
 
-_floor = AmbientFloorTracker()
-_tracker = OnlineCallerTracker()
 _floor_store = SessionTrackerStore(lambda: AmbientFloorTracker(), max_sessions=64, ttl_s=1800.0)
 _caller_store = SessionTrackerStore(lambda: OnlineCallerTracker(), max_sessions=64, ttl_s=1800.0)
-_wiki_cache: dict[str, dict] = {}
+_wiki_cache: OrderedDict[str, dict] = OrderedDict()
+_wiki_lock = threading.Lock()
 _audio_queue: PriorityAudioQueue | None = None
 _AGENT_KEY = os.environ.get("CLOVER_AGENT_KEY", "")
 _CLIP_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_TMP_UID_RE = re.compile(r"^[a-f0-9]{12}$")
 _LOCK_FILE = None
 
 
 def _acquire_single_worker_lock():
     """0B guard ensuring exactly one queue worker process owns GPU 1."""
     global _LOCK_FILE
+    if fcntl is None:
+        return
     lock_path = os.environ.get("CLOVER_LOCK_FILE", "/tmp/clover_listen.lock")
-    f = open(lock_path, "w")
+    f = open(lock_path, "a+")
     try:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
+        f.close()
         raise RuntimeError(f"Another clover-listen worker already holds {lock_path} (use --workers 1)")
+    f.seek(0)
+    f.truncate()
     f.write(str(os.getpid()))
     f.flush()
     _LOCK_FILE = f
 
 
 def _require_private_or_key(req: Request) -> str:
-    """Protect /v1/jobs and /v1/metrics: require X-Clover-Key if configured, else loopback only."""
+    """Protect /v1/* and dataset exports: fail closed over any proxy without CLOVER_AGENT_KEY."""
     supplied = req.headers.get("x-clover-key", "")
     if _AGENT_KEY:
         if not hmac.compare_digest(supplied, _AGENT_KEY):
             raise HTTPException(401, "Missing or invalid X-Clover-Key")
         return req.headers.get("x-caller-id", "agent")[:64] or "agent"
-    # If forwarded through Cloudflare/proxy, client is NOT direct loopback
-    if req.headers.get("cf-connecting-ip") or req.headers.get("x-forwarded-for"):
-        raise HTTPException(403, "Private queue endpoint requires X-Clover-Key over public proxy")
+    if req.headers.get("cf-connecting-ip") or req.headers.get("x-forwarded-for") or req.headers.get("x-real-ip"):
+        raise HTTPException(403, "Private endpoint requires X-Clover-Key over public proxy")
     host = req.client.host if req.client else ""
     if host not in ("127.0.0.1", "::1"):
-        raise HTTPException(403, "Private queue endpoint is loopback-only without CLOVER_AGENT_KEY")
+        raise HTTPException(403, "Private endpoint is loopback-only without CLOVER_AGENT_KEY")
     return req.headers.get("x-caller-id", "local-agent")[:64] or "local-agent"
 
 
@@ -250,8 +350,10 @@ def _execute_audio_job(job: AudioJob) -> dict:
     dsp["gate_reason"] = reason
 
     species, raw_guess, call_type_key, call_type_label, caption = "", "", "", "", ""
+    id_source = "none"
     wiki = {"title": "", "image": None, "summary": "", "url": None}
     conf_info = {"conf": 0.0, "min_prob": 0.0, "first_prob": 0.0}
+    nlm_conf = dict(conf_info)
     naturelm_ms = 0.0
     is_animal = False
     low_conf = False
@@ -274,12 +376,10 @@ def _execute_audio_job(job: AudioJob) -> dict:
             bg_prob = float(gates.get("bg_prob", 0.0))
             mimic_p = float(gates.get("mimic_prob", 0.0))
             conflict_p = float(gates.get("non_speech_conflict_prob", 0.0))
-            # H2: Strict speech gate (blocks wind, music, singing, baby cry, animal mimic)
             if not job.cancelled and adult_sp_p >= 0.25 and bg_prob < 0.45 and mimic_p < 0.25 and conflict_p < 0.35:
                 human_speech = run_whisper_human(wav, sr)
             else:
                 human_speech = {"enabled": _whisper_model is not None, "status": "non_speech", "language": None, "language_prob": 0.0, "text": "", "no_speech_prob": 1.0, "whisper_ms": 0.0}
-            # H3: Strict adult speech gate — requires verified Whisper transcript (no voiced_ratio bypass!)
             speech_ok = (
                 not job.cancelled
                 and human_speech.get("status") == "ok"
@@ -296,21 +396,26 @@ def _execute_audio_job(job: AudioJob) -> dict:
         caption = ast_info["label"]
         decision = "no_signal"
         abstain_reason = "ast_non_animal"
-    elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True):
+    elif _nature_model is not None and passed and ast_info.get("should_run_naturelm", True) and not job.cancelled:
         t1 = time.perf_counter()
         raw_guess, conf_info = run_naturelm_inference(wav, sr, PROMPT_SPECIES, max_new_tokens=24, return_conf=True)
-        is_animal, species, low_conf, note = reconcile_animal_id(raw_guess, conf_info, ast_info, min_conf)
+        nlm_conf = dict(conf_info)
+        is_animal, species, low_conf, note, id_source = reconcile_animal_id(raw_guess, conf_info, ast_info, min_conf)
         if is_animal:
             decision = "accepted"
-            if note:
+            if id_source == "audioset_fallback":
+                # Never pair a rejected NatureLM probability with an AudioSet broad label!
+                conf_info = {"conf": 0.0, "min_prob": 0.0, "first_prob": 0.0}
                 caption = note
-            elif mode == "full":
+            elif mode == "full" and not job.cancelled:
                 raw_ct = run_naturelm_inference(wav, sr, PROMPT_CALL_TYPE, max_new_tokens=16)
                 call_type_key, call_type_label = normalize_call_type(raw_ct)
-                caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
+                if not job.cancelled:
+                    caption = run_naturelm_inference(wav, sr, PROMPT_CAPTION, max_new_tokens=64)
+                else:
+                    caption = species
             else:
                 caption = species
-            wiki = lookup_species_card(species)
         else:
             caption = note
             decision = "abstained" if low_conf else "no_signal"
@@ -329,7 +434,7 @@ def _execute_audio_job(job: AudioJob) -> dict:
             saved_file = save_clip_wav(
                 wav,
                 sr,
-                {"ts": ts_str, "caller": caller, "species": species, "confidence": conf_info, "ast": ast_info["tags"], "call_type": call_type_label, "caption": caption, "dsp": dsp},
+                {"ts": ts_str, "caller": caller, "species": species, "id_source": id_source, "confidence": conf_info, "ast": ast_info["tags"], "call_type": call_type_label, "caption": caption, "dsp": dsp},
             )
         except Exception:
             saved_file = None
@@ -338,11 +443,12 @@ def _execute_audio_job(job: AudioJob) -> dict:
         "focus": focus,
         "decision": decision,
         "abstain_reason": abstain_reason,
+        "id_source": id_source,
         "label": species if is_animal else None,
         "caller": caller,
         "detected": is_animal,
         "low_conf": low_conf,
-        "raw_guess": {"label": raw_guess, "min_prob": conf_info["min_prob"], "conf": conf_info["conf"]} if raw_guess else None,
+        "raw_guess": {"label": raw_guess, "min_prob": nlm_conf["min_prob"], "conf": nlm_conf["conf"]} if raw_guess else None,
         "confidence": conf_info,
         "min_conf_used": min_conf,
         "ast": ast_info,
@@ -410,7 +516,11 @@ def _run_queued_sync(caller_id: str, payload: dict, *, priority: int = 1, sessio
         raise HTTPException(409, "Superseded by newer frame")
     if job.status == "expired":
         raise HTTPException(504, "Job expired in queue")
-    return job.result or {}
+    res = dict(job.result or {})
+    # Fetch Wikipedia card OFF the single GPU worker thread so HTTP never blocks other users!
+    if res.get("detected") and res.get("species") and not (res.get("wiki") or {}).get("image"):
+        res["wiki"] = lookup_species_card(res["species"])
+    return res
 
 
 def _is_safe_https_url(url: str, allowed_hosts: tuple[str, ...] | None = None) -> bool:
@@ -427,7 +537,7 @@ def _is_safe_https_url(url: str, allowed_hosts: tuple[str, ...] | None = None) -
     try:
         for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
             ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
                 return False
     except Exception:
         return False
@@ -482,7 +592,7 @@ def _cap_normalize(wav: np.ndarray, max_gain: float = 6.0, min_peak: float = 0.0
 
 def extract_dsp_features(wav: np.ndarray, sr: int = 16000, floor_tracker: AmbientFloorTracker | None = None) -> dict:
     """0B acoustic gate: separates tonal wildlife calls from broadband wind/traffic/silence."""
-    ft = floor_tracker if floor_tracker is not None else _floor
+    ft = floor_tracker if floor_tracker is not None else AmbientFloorTracker()
     if wav.size < 512 or not np.all(np.isfinite(wav)):
         return {
             "rms_db": -90.0,
@@ -604,51 +714,69 @@ def is_noise_caption(caption: str) -> bool:
     return any(p in low for p in noise_phrases)
 
 
+def _is_bio_wiki(d: dict) -> bool:
+    txt = f"{d.get('description') or ''} {d.get('extract') or ''}".lower()
+    return bool(_BIO_WIKI_RE.search(txt))
+
+
 def lookup_species_card(species_name: str) -> dict:
+    """Bio-disambiguated Wikipedia card lookup (never returns 'greengrocer' shops for cicadas!)."""
     key = species_name.strip().lower()
     if not key or len(key) > 80:
         return {"title": species_name, "image": None, "summary": "", "url": None}
-    if key in _wiki_cache:
-        return _wiki_cache[key]
+    with _wiki_lock:
+        if key in _wiki_cache:
+            _wiki_cache.move_to_end(key)
+            return _wiki_cache[key]
 
-    headers = {"User-Agent": "Clover-Wildlife-Listener/1.0"}
+    headers = {"User-Agent": "Clover-Listen/1.0"}
     result = {"title": species_name.strip(), "image": None, "summary": "", "url": None}
-    try:
-        slug = urllib.parse.quote(species_name.strip().replace(" ", "_"), safe="")
-        with urllib.request.urlopen(urllib.request.Request(f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}", headers=headers), timeout=4) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        if d.get("type") == "standard" and (d.get("thumbnail") or {}).get("source"):
-            page_url = ((d.get("content_urls") or {}).get("desktop") or {}).get("page")
-            result = {
-                "title": d.get("title") or species_name.strip(),
-                "image": (d.get("thumbnail") or {}).get("source"),
-                "summary": (d.get("description") or (d.get("extract") or "").split(". ")[0]).strip()[:160],
-                "url": page_url if (page_url and page_url.startswith("https://")) else None,
-            }
-            _wiki_cache[key] = result
-            return result
-    except Exception:
-        pass
-    try:
-        q = urllib.parse.quote(species_name.strip())
-        with urllib.request.urlopen(urllib.request.Request(f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q}&srlimit=1&format=json", headers=headers), timeout=4) as sr_resp:
-            sd = json.loads(sr_resp.read().decode("utf-8"))
-        hits = (sd.get("query") or {}).get("search") or []
-        if hits:
-            title = hits[0]["title"]
-            slug = urllib.parse.quote(title.replace(" ", "_"), safe="")
+    saw_network_error = False
+
+    def _try_summary(title_str: str) -> dict | None:
+        nonlocal saw_network_error
+        try:
+            slug = urllib.parse.quote(title_str.strip().replace(" ", "_"), safe="")
             with urllib.request.urlopen(urllib.request.Request(f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}", headers=headers), timeout=4) as r:
                 d = json.loads(r.read().decode("utf-8"))
-            page_url = ((d.get("content_urls") or {}).get("desktop") or {}).get("page")
-            result = {
-                "title": d.get("title") or title,
-                "image": (d.get("thumbnail") or {}).get("source"),
-                "summary": (d.get("description") or (d.get("extract") or "").split(". ")[0]).strip()[:160],
-                "url": page_url if (page_url and page_url.startswith("https://")) else None,
-            }
-    except Exception:
-        pass
-    _wiki_cache[key] = result
+            if d.get("type") == "standard" and _is_bio_wiki(d):
+                page_url = ((d.get("content_urls") or {}).get("desktop") or {}).get("page")
+                return {
+                    "title": d.get("title") or title_str.strip(),
+                    "image": (d.get("thumbnail") or {}).get("source") if ((d.get("thumbnail") or {}).get("source") or "").startswith("https://") else None,
+                    "summary": (d.get("description") or (d.get("extract") or "").split(". ")[0]).strip()[:160],
+                    "url": page_url if (page_url and page_url.startswith("https://")) else None,
+                }
+        except urllib.error.HTTPError:
+            return None
+        except Exception:
+            saw_network_error = True
+        return None
+
+    hit = _try_summary(species_name)
+    if hit is None:
+        for query_str in (f"{species_name.strip()} species", f"{species_name.strip()} animal OR insect OR bird OR frog"):
+            try:
+                q = urllib.parse.quote(query_str)
+                with urllib.request.urlopen(urllib.request.Request(f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q}&srlimit=3&format=json", headers=headers), timeout=4) as sr_resp:
+                    sd = json.loads(sr_resp.read().decode("utf-8"))
+                for h in ((sd.get("query") or {}).get("search") or []):
+                    cand = _try_summary(h["title"])
+                    if cand is not None:
+                        hit = cand
+                        break
+                if hit is not None:
+                    break
+            except Exception:
+                saw_network_error = True
+
+    if hit is not None:
+        result = hit
+    if not saw_network_error:
+        with _wiki_lock:
+            _wiki_cache[key] = result
+            while len(_wiki_cache) > MAX_WIKI_CACHE:
+                _wiki_cache.popitem(last=False)
     return result
 
 
@@ -806,22 +934,21 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
     top_idx = np.argsort(all_probs)[::-1][:6]
     tags = [{"label": id2l[int(i)], "prob": round(float(all_probs[int(i)]), 3)} for i in top_idx]
 
-    def _group_max(kws: tuple[str, ...]) -> tuple[str, float]:
+    def _group_max_re(pat: re.Pattern) -> tuple[str, float]:
         best_l, best_p = "", 0.0
         for idx, name in id2l.items():
-            low = name.lower()
-            if any(k in low for k in kws):
+            if pat.search(name.lower()):
                 p = float(all_probs[int(idx)])
                 if p > best_p:
                     best_l, best_p = name, p
         return best_l, round(best_p, 3)
 
     if focus == "babies":
-        play_l, play_p = _group_max(("babbling", "baby laughter", "giggle", "coo"))
-        laugh_l, laugh_p = _group_max(("laughter", "chuckle", "snicker", "chortle"))
-        cry_l, cry_p = _group_max(("baby cry", "infant cry", "crying, sobbing", "wail", "whimper"))
-        calm_l, calm_p = _group_max(("breathing", "snort", "cough", "sneeze", "yawn", "hiccup"))
-        speech_l, speech_p = _group_max(("speech", "child speech"))
+        play_l, play_p = _group_max_re(_BABY_PLAY_RE)
+        laugh_l, laugh_p = _group_max_re(_BABY_LAUGH_RE)
+        cry_l, cry_p = _group_max_re(_BABY_CRY_RE)
+        calm_l, calm_p = _group_max_re(_BABY_BODY_RE)
+        speech_l, speech_p = _group_max_re(_BABY_SPEECH_RE)
         groups = {
             "Crying / Distress": {"label": cry_l or "Baby cry / wail", "prob": cry_p},
             "Playful / Baby Laugh": {"label": play_l or "Babbling / Baby laugh", "prob": play_p},
@@ -829,7 +956,6 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
             "Body / Breath": {"label": calm_l or "Breathing / Cough", "prob": calm_p},
             "Speech / Talk": {"label": speech_l or "Speech", "prob": speech_p},
         }
-        # Prioritize infant distress over generic "Speech" so a crying baby is never hidden as "Adult Talk"!
         if cry_p >= 0.25 and cry_p >= play_p:
             cat, label = "Crying / Distress", f"Possible crying / distress ({int(cry_p*100)}%)"
         elif play_p >= 0.25:
@@ -843,20 +969,18 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
         return {"enabled": True, "focus": "babies", "tags": tags, "category": cat, "label": label, "groups": groups, "should_run_naturelm": False, "ast_ms": round(ast_ms, 1)}
 
     if focus == "humans":
-        sp_l, sp_p = _group_max(("speech", "conversation", "narration", "whisper", "shout", "yell", "screaming"))
-        adult_sp_l, adult_sp_p = _group_max(("speech", "conversation", "narration", "whisper"))
-        # Exclude child speech, shouting, singing, laughter, baby cries from adult-speech H2/H3 gates
-        _, conflict_p = _group_max(("child speech", "singing", "choir", "humming", "laughter", "giggle", "chuckle", "baby cry", "infant cry", "crying, sobbing", "wail", "whimper", "screaming", "shout", "yell"))
-        ex_l, ex_p = _group_max(("laughter", "giggle", "chuckle", "singing", "humming", "whistl", "cough", "sneeze", "snort"))
-        mimic_l, mimic_p = _group_max(("meow", "cat", "bark", "dog", "howl", "crow", "caw", "chirp", "tweet", "bird", "rooster", "moo", "frog", "croak", "animal"))
-        bg_l, bg_p = _group_max(NON_ANIMAL_LABELS)
+        sp_l, sp_p = _group_max_re(re.compile(r"\b(speech|conversation|narration|monologue|whisper|whispering|shout|yell|screaming)\b"))
+        adult_sp_l, adult_sp_p = _group_max_re(_HUMAN_ADULT_SPEECH_RE)
+        _, conflict_p = _group_max_re(_HUMAN_NON_SPEECH_CONFLICT_RE)
+        ex_l, ex_p = _group_max_re(re.compile(r"\b(laughter|giggle|chuckle|snicker|chortle|singing|humming|whistling|cough|sneeze|snort)\b"))
+        mimic_l, mimic_p = _group_max_re(_MIMIC_RE)
+        bg_l, bg_p = _group_max_re(_NON_ANIMAL_RE)
         groups = {
             "Voice / Speech": {"label": sp_l or "Speech", "prob": sp_p},
             "Expression": {"label": ex_l or "Laugh / Sing / Whistle", "prob": ex_p},
             "Animal-Like Sound": {"label": mimic_l or "Meow / Bark / Bird", "prob": mimic_p},
             "Music / Background": {"label": bg_l or "Music / Noise", "prob": bg_p},
         }
-        # Surface top raw tag honestly — zero fake claims about WHO made it!
         label = f"{tags[0]['label']} ({int(tags[0]['prob']*100)}%)" if tags and tags[0]["prob"] >= 0.12 else "Quiet / unclear"
         return {
             "enabled": True,
@@ -875,10 +999,10 @@ def run_ast_mode(wav: np.ndarray, sr: int = 16000, focus: str = "animals") -> di
             "ast_ms": round(ast_ms, 1),
         }
 
-    # focus == "animals": cross-check AST broad taxon vs NatureLM-audio (prevents Crow->Hummingbird & Frog/Cat misses!)
-    animal_l, animal_p = _group_max(ANIMAL_LABELS)
-    non_l, non_p = _group_max(NON_ANIMAL_LABELS)
-    strong_human_l, strong_human_p = _group_max(("speech", "narration", "baby cry", "infant cry"))
+    # focus == "animals": word-boundary AudioSet cross-check (never matches "Crowd" as "crow"!)
+    animal_l, animal_p = _group_max_re(_ANIMAL_RE)
+    non_l, non_p = _group_max_re(_NON_ANIMAL_RE)
+    strong_human_l, strong_human_p = _group_max_re(re.compile(r"\b(speech|narration|monologue|crowd|baby cry|infant cry)\b"))
     groups = {
         "Wildlife / Animal": {"label": animal_l or "Animal", "prob": animal_p},
         "Non-Animal Noise": {"label": non_l or "Music / Vehicle / Wind", "prob": non_p},
@@ -907,8 +1031,8 @@ AST_FAMILY_COMPAT = {
     "caw": ("crow", "raven", "corvus", "jackdaw", "magpie", "rook"),
     "frog": ("frog", "treefrog", "toad", "peeper", "bullfrog"),
     "croak": ("frog", "treefrog", "toad", "peeper", "bullfrog"),
-    "cat": ("cat", "wildcat", "kitten", "lynx", "bobcat", "cougar", "felis"),
-    "meow": ("cat", "wildcat", "kitten", "lynx", "bobcat", "cougar", "felis"),
+    "cat": ("cat", "kitten", "felis"),
+    "meow": ("cat", "kitten", "felis"),
     "dog": ("dog", "wolf", "coyote", "fox", "jackal", "canis", "pup"),
     "bark": ("dog", "wolf", "coyote", "fox", "jackal", "canis", "pup"),
     "rooster": ("rooster", "chicken", "junglefowl", "fowl"),
@@ -916,9 +1040,8 @@ AST_FAMILY_COMPAT = {
 }
 
 
-def reconcile_animal_id(raw_sp: str, conf_info: dict, ast_info: dict, min_conf: float) -> tuple[bool, str, bool, str]:
-    """Return (detected, species, low_conf, note) after cross-checking NatureLM against strong AST family tags."""
-    import re
+def reconcile_animal_id(raw_sp: str, conf_info: dict, ast_info: dict, min_conf: float) -> tuple[bool, str, bool, str, str]:
+    """Return (detected, species, low_conf, note, id_source) using word-boundary AST family cross-check."""
     strong_ast = None
     for t in (ast_info.get("tags") or []):
         tl = t["label"].lower()
@@ -934,17 +1057,17 @@ def reconcile_animal_id(raw_sp: str, conf_info: dict, ast_info: dict, min_conf: 
     low_sp = raw_sp.lower()
     if strong_ast:
         ast_name, ast_prob, compat = strong_ast
-        # If NatureLM agrees AND is confident -> keep NatureLM's exact species name!
-        if conf_info["min_prob"] >= min_conf and any(c in low_sp for c in compat):
-            return True, raw_sp, False, ""
-        # If NatureLM disagreed (e.g. Crow 84% vs Hummingbird 89%!) OR stayed unsure -> use verified broad AST family!
-        return True, ast_name, False, f"Broad ID from AudioSet ({int(ast_prob*100)}%)"
+        # Word-boundary match prevents "crow" matching "crowned sparrow" or "cat" matching "catbird"!
+        if conf_info["min_prob"] >= min_conf and any(re.search(rf"\b{re.escape(c)}\b", low_sp) for c in compat):
+            return True, raw_sp, False, "", "naturelm"
+        # Disagreed or unsure -> honest AudioSet broad family fallback
+        return True, ast_name, False, f"Broad ID from AudioSet ({int(ast_prob*100)}%)", "audioset_fallback"
 
     if is_noise_caption(raw_sp):
-        return False, "", False, "No animal detected"
+        return False, "", False, "No animal detected", "none"
     if conf_info["min_prob"] < min_conf:
-        return False, "", True, f"Unsure ({int(conf_info['min_prob']*100)}% < {int(min_conf*100)}% min score) — stayed silent"
-    return True, raw_sp, False, ""
+        return False, "", True, f"Unsure ({int(conf_info['min_prob']*100)}% < {int(min_conf*100)}% min score) — stayed silent", "none"
+    return True, raw_sp, False, "", "naturelm"
 
 
 def load_naturelm():
@@ -1022,7 +1145,7 @@ def run_naturelm_inference(wav: np.ndarray, sr: int, prompt: str, max_new_tokens
     wav = _cap_normalize(np.asarray(wav, dtype=np.float32).squeeze())
     max_len = 16000 * 10
     if wav.size > max_len:
-        wav = wav[-max_len:]
+        wav = wav[:max_len]
     if wav.size < max_len:
         wav = np.pad(wav, (0, max_len - wav.size))
     wav = np.clip(wav, -1.0, 1.0)
@@ -1116,18 +1239,28 @@ def run_naturelm_inference(wav: np.ndarray, sr: int, prompt: str, max_new_tokens
     return raw_text, {"conf": round(geo_mean, 3), "min_prob": round(min_p, 3), "first_prob": round(first_p, 3)}
 
 
+def _saved_bytes() -> int:
+    return sum(p.stat().st_size for p in DATA_DIR.glob("call_*.wav") if p.exists())
+
+
 def save_clip_wav(wav: np.ndarray, sr: int, meta: dict) -> str | None:
-    if count_saved_clips() >= MAX_SAVED_CLIPS:
+    if count_saved_clips() >= MAX_SAVED_CLIPS or _saved_bytes() >= MAX_SAVED_BYTES:
         return None
+    y = np.asarray(wav, dtype=np.float32).squeeze()
+    if sr != 16000:
+        import librosa
+        y = librosa.resample(y[: sr * 10], orig_sr=sr, target_sr=16000)
+        sr = 16000
+    y = y[: sr * 10]
     fname = f"call_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.wav"
     fpath = DATA_DIR / fname
-    pcm16 = np.clip(wav * 32767.0, -32768, 32767).astype(np.int16)
+    pcm16 = np.clip(y * 32767.0, -32768, 32767).astype(np.int16)
     with wave.open(str(fpath), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(pcm16.tobytes())
-    row = {"file": fname, "sr": sr, "dur_s": round(wav.size / sr, 2), **meta}
+    row = {"file": fname, "sr": sr, "dur_s": round(y.size / sr, 2), **meta}
     with open(META_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
     return fname
@@ -1158,8 +1291,19 @@ def _score_test(item: dict, detected: bool, skipped: bool, species: str, caption
         return "blocked_correctly" if (skipped or not detected) else "false_positive"
     if skipped or not detected:
         return "missed_gate"
-    hay = f"{species} {caption}".lower()
-    return "correct" if any(kw in hay for kw in item.get("match_keywords", [])) else "wrong_species"
+    sp_low = species.lower().strip()
+    if not sp_low:
+        return "wrong_species"
+    label_low = (item.get("label") or "").lower().strip()
+    if label_low and (sp_low in label_low or label_low in sp_low):
+        return "correct"
+    for kw in item.get("match_keywords", []):
+        kwl = kw.lower().strip()
+        if not kwl or kwl in _GENERIC_NAME_WORDS:
+            continue
+        if re.search(rf"\b{re.escape(kwl)}\b", sp_low):
+            return "correct"
+    return "wrong_species"
 
 
 def _run_eval_on_wav(wav: np.ndarray, sr: int, item: dict, audio_url: str, min_conf: float = DEFAULT_MIN_PROB) -> dict:
@@ -1194,7 +1338,10 @@ def _fetch_random_inaturalist(taxon: str, min_conf: float) -> dict:
         obs_list = json.loads(r.read().decode("utf-8")).get("results", [])
 
     random.shuffle(obs_list)
+    deadline = time.monotonic() + 20.0
     for obs in obs_list:
+        if time.monotonic() > deadline:
+            break
         tx = obs.get("taxon") or {}
         cname = tx.get("preferred_common_name") or tx.get("name")
         sounds = obs.get("sounds") or []
@@ -1223,16 +1370,17 @@ def _fetch_random_inaturalist(taxon: str, min_conf: float) -> dict:
             photo_url = photos[0].get("url", "").replace("square", "medium") if photos else None
             if photo_url and not photo_url.startswith("https://"):
                 photo_url = None
+            distinctive = [w for w in cname.lower().split() if len(w) >= 4 and w not in _GENERIC_NAME_WORDS]
             item = {
                 "id": clip_uid,
                 "label": cname,
                 "scientific": tx.get("name") or "",
                 "category": tx.get("iconic_taxon_name") or "Wildlife",
-                "place": obs.get("place_guess") or "Unknown location",
-                "source": f"iNaturalist #{obs.get('id')} ({obs.get('place_guess') or 'Research Grade'})",
+                "place": (obs.get("place_guess") or "Unknown location")[:60],
+                "source": f"iNaturalist #{obs.get('id')}",
                 "truth_photo": photo_url,
                 "obs_url": f"https://www.inaturalist.org/observations/{obs.get('id')}",
-                "match_keywords": [cname.lower()] + [w for w in cname.lower().split() if len(w) >= 4],
+                "match_keywords": [cname.lower()] + distinctive,
             }
             return _run_eval_on_wav(y, 16000, item, f"/api/test_tmp/{clip_uid}", min_conf=min_conf)
         except Exception:
@@ -1256,7 +1404,7 @@ async def serve_clover_wasm():
     wpath = Path(__file__).with_name("static") / "clover-gates.wasm"
     if not wpath.exists():
         raise HTTPException(404, "WASM edge gate not installed")
-    return FileResponse(str(wpath), media_type="application/wasm")
+    return FileResponse(str(wpath), media_type="application/wasm", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/health")
@@ -1280,27 +1428,48 @@ async def health():
     }
 
 
+def _unlink_quiet(path: str):
+    try:
+        if path and os.path.exists(path):
+            os.unlink(path)
+    except Exception:
+        pass
+
+
 @app.get("/dataset.zip")
-def download_dataset():
+def download_dataset(req: Request):
+    # Protect raw saved recordings from public scraping unless explicitly opted in; always unlink temp ZIP!
+    if not PUBLIC_DATASET_ENABLED:
+        _require_private_or_key(req)
     tf = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
     zpath = tf.name
     tf.close()
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
-        if META_LOG.exists():
-            zf.write(META_LOG, arcname="clips.jsonl")
-        for p in sorted(DATA_DIR.glob("call_*.wav")):
-            zf.write(p, arcname=p.name)
-    return FileResponse(zpath, media_type="application/zip", filename="wildlife_dataset.zip", background=None)
+    try:
+        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+            if META_LOG.exists():
+                zf.write(META_LOG, arcname="clips.jsonl")
+            for p in sorted(DATA_DIR.glob("call_*.wav")):
+                zf.write(p, arcname=p.name)
+    except Exception:
+        _unlink_quiet(zpath)
+        raise HTTPException(500, "Failed to package dataset")
+    return FileResponse(
+        zpath,
+        media_type="application/zip",
+        filename="wildlife_dataset.zip",
+        headers={"Cache-Control": "no-store, private"},
+        background=BackgroundTask(_unlink_quiet, zpath),
+    )
 
 
 @app.post("/reset_callers")
 async def reset_callers(req: Request):
-    sid = None
-    try:
-        body = await req.json()
-        sid = body.get("session_id")
-    except Exception:
-        pass
+    _check_rate(req, "reset", 15)
+    body = await _read_json_dict(req)
+    sid = body.get("session_id")
+    if not isinstance(sid, str) or not sid.strip():
+        raise HTTPException(400, "session_id required")
+    sid = sid.strip()[:64]
     _floor_store.reset_key("ui", sid)
     _caller_store.reset_key("ui", sid)
     return {"ok": True}
@@ -1310,7 +1479,7 @@ async def reset_callers(req: Request):
 @app.post("/v1/jobs", status_code=202)
 async def v1_submit_job(req: Request):
     caller_id = _require_private_or_key(req)
-    body = await req.json()
+    body = await _read_json_dict(req)
     has_pcm = bool(body.get("pcm_f32_b64"))
     has_clip = bool(body.get("clip_id"))
     if has_pcm == has_clip:
@@ -1356,14 +1525,14 @@ async def v1_submit_job(req: Request):
                 "sample_rate": sr,
                 "focus": focus,
                 "mode": "species" if body.get("mode") == "species" else "full",
-                "min_conf": max(0.0, min(0.99, float(body.get("min_conf", DEFAULT_MIN_PROB)))),
+                "min_conf": _bounded_float(body.get("min_conf"), DEFAULT_MIN_PROB, 0.0, 0.99, "min_conf"),
                 "stateless": not bool(body.get("session_id")),
                 "save_active": False,
             },
             priority=prio,
             session_id=body.get("session_id"),
             idempotency_key=body.get("idempotency_key"),
-            timeout_s=min(60.0, max(1.0, float(body.get("timeout_ms", 30000)) / 1000.0)),
+            timeout_s=_bounded_float(body.get("timeout_ms"), 30000.0, 1000.0, 60000.0, "timeout_ms") / 1000.0,
         )
     except QueueFullError as e:
         raise HTTPException(429, {"code": "QUEUE_FULL", "message": str(e), "retryable": True}, headers={"Retry-After": str(e.retry_after_s)})
@@ -1417,29 +1586,27 @@ async def test_samples():
 
 @app.get("/api/test_audio/{clip_id}")
 async def test_audio(clip_id: str):
-    if not clip_id.replace("_", "").isalnum():
-        raise HTTPException(400, "Invalid clip id")
-    fpath = TEST_CLIPS_DIR / f"{clip_id}.wav"
-    if not fpath.exists():
-        raise HTTPException(404, "Clip not found")
+    fpath = _resolve_clip_path(clip_id)
     return FileResponse(str(fpath), media_type="audio/wav")
 
 
 @app.get("/api/test_tmp/{clip_uid}")
 async def test_tmp_audio(clip_uid: str):
-    if not clip_uid.isalnum():
+    if not _TMP_UID_RE.match(clip_uid or ""):
         raise HTTPException(400, "Invalid clip id")
-    fpath = TEST_TMP_DIR / f"{clip_uid}.wav"
-    if not fpath.exists():
+    root = TEST_TMP_DIR.resolve()
+    fpath = (TEST_TMP_DIR / f"{clip_uid}.wav").resolve()
+    if not fpath.is_relative_to(root) or not fpath.exists():
         raise HTTPException(404, "Clip expired")
     return FileResponse(str(fpath), media_type="audio/wav")
 
 
 @app.post("/api/test_random_web")
 async def test_random_web(req: Request):
-    body = await req.json()
+    _check_rate(req, "random_web", 12)
+    body = await _read_json_dict(req)
     taxon = str(body.get("taxon", "any"))
-    min_conf = max(0.0, min(0.99, float(body.get("min_conf", DEFAULT_MIN_PROB))))
+    min_conf = _bounded_float(body.get("min_conf"), DEFAULT_MIN_PROB, 0.30, 0.99, "min_conf")
     try:
         res = await asyncio.to_thread(_fetch_random_inaturalist, taxon, min_conf)
     except HTTPException:
@@ -1450,7 +1617,8 @@ async def test_random_web(req: Request):
 
 
 @app.post("/api/test_upload")
-async def test_upload(file: UploadFile = File(...), min_conf: float = Form(DEFAULT_MIN_PROB)):
+async def test_upload(req: Request, file: UploadFile = File(...), min_conf: float = Form(DEFAULT_MIN_PROB)):
+    _check_rate(req, "upload", 10)
     import librosa, soundfile as sf
     _cleanup_old_tmp()
     ext = os.path.splitext(file.filename or "clip.wav")[1].lower()
@@ -1464,7 +1632,9 @@ async def test_upload(file: UploadFile = File(...), min_conf: float = Form(DEFAU
         buf.extend(chunk)
         if len(buf) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "File too large (max 15 MB)")
-    min_conf = max(0.0, min(0.99, float(min_conf)))
+    if not buf:
+        raise HTTPException(400, "Empty audio file")
+    min_conf = _bounded_float(min_conf, DEFAULT_MIN_PROB, 0.30, 0.99, "min_conf")
 
     def _process():
         tmp_path = None
@@ -1472,15 +1642,18 @@ async def test_upload(file: UploadFile = File(...), min_conf: float = Form(DEFAU
             with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
                 tmp_path = tf.name
                 tf.write(buf)
-            y, _ = librosa.load(tmp_path, sr=16000, mono=True, duration=12.0)
+            try:
+                y, _ = librosa.load(tmp_path, sr=16000, mono=True, duration=12.0)
+            except Exception:
+                raise HTTPException(400, "Could not decode audio file (unsupported or corrupted)")
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
                 except Exception:
                     pass
-        if y.size < 16000 * 0.5:
-            raise HTTPException(400, "Audio clip is too short (< 0.5s)")
+        if y.size < 16000 * 0.5 or not np.all(np.isfinite(y)):
+            raise HTTPException(400, "Audio clip is too short (< 0.5s) or invalid")
         y = y[: 16000 * 10]
         clip_uid = uuid.uuid4().hex[:12]
         sf.write(str(TEST_TMP_DIR / f"{clip_uid}.wav"), y, 16000, subtype="PCM_16")
@@ -1492,7 +1665,8 @@ async def test_upload(file: UploadFile = File(...), min_conf: float = Form(DEFAU
 
 @app.post("/api/test_run")
 async def test_run(req: Request):
-    body = await req.json()
+    _check_rate(req, "test_run", 30)
+    body = await _read_json_dict(req)
     items = _load_test_manifest()
     if not items:
         raise HTTPException(404, "No test clips installed")
@@ -1500,8 +1674,8 @@ async def test_run(req: Request):
     item = random.choice(items) if (body.get("random") or not clip_id) else next((x for x in items if x["id"] == clip_id), None)
     if item is None:
         raise HTTPException(404, "Unknown clip")
-    min_conf = max(0.0, min(0.99, float(body.get("min_conf", DEFAULT_MIN_PROB))))
-    fpath = TEST_CLIPS_DIR / f"{item['id']}.wav"
+    min_conf = _bounded_float(body.get("min_conf"), DEFAULT_MIN_PROB, 0.30, 0.99, "min_conf")
+    fpath = _resolve_clip_path(str(item["id"]))
     wav, sr = _read_wav_f32(fpath)
     res = await asyncio.to_thread(_run_eval_on_wav, wav, sr, item, f"/api/test_audio/{item['id']}", min_conf)
     return JSONResponse(res)
@@ -1509,7 +1683,8 @@ async def test_run(req: Request):
 
 @app.post("/analyze")
 async def analyze(req: Request):
-    body = await req.json()
+    _check_rate(req, "analyze", 36)
+    body = await _read_json_dict(req)
     pcm_b64 = body.get("pcm_f32_b64", "")
     if not isinstance(pcm_b64, str) or len(pcm_b64) > (MAX_ANALYZE_PCM_BYTES * 4 // 3 + 16):
         raise HTTPException(413, "Audio chunk too large")
@@ -1524,11 +1699,11 @@ async def analyze(req: Request):
     if focus not in ("animals", "babies", "humans"):
         focus = "animals"
     mode = "species" if body.get("mode") == "species" else "full"
-    thresh_db = float(body.get("thresh_db", -42.0))
-    min_snr_db = float(body.get("min_snr_db", 6.0))
-    min_tonality = float(body.get("min_tonality", 0.94))
-    min_peak_ratio = float(body.get("min_peak_ratio", 1500.0))
-    min_conf = max(0.0, min(0.99, float(body.get("min_conf", DEFAULT_MIN_PROB))))
+    thresh_db = _bounded_float(body.get("thresh_db"), -42.0, -80.0, -5.0, "thresh_db")
+    min_snr_db = _bounded_float(body.get("min_snr_db"), 6.0, 0.0, 30.0, "min_snr_db")
+    min_tonality = _bounded_float(body.get("min_tonality"), 0.94, 0.0, 0.999, "min_tonality")
+    min_peak_ratio = _bounded_float(body.get("min_peak_ratio"), 1500.0, 10.0, 100000.0, "min_peak_ratio")
+    min_conf = _bounded_float(body.get("min_conf"), DEFAULT_MIN_PROB, 0.30, 0.99, "min_conf")
     save_active = bool(body.get("save_active", False))
 
     try:
@@ -1567,4 +1742,4 @@ if __name__ == "__main__":
     load_human_specialists()
     load_naturelm()
     _get_queue()
-    uvicorn.run(app, host="0.0.0.0", port=8080, workers=1, log_level="warning")
+    uvicorn.run(app, host=os.environ.get("CLOVER_BIND_HOST", "127.0.0.1"), port=int(os.environ.get("CLOVER_PORT", "8080")), workers=1, log_level="warning")

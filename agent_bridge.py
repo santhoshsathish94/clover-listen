@@ -25,9 +25,42 @@ import os
 import re
 import time
 import urllib.request
+import uuid
 from typing import Any
 
 _CLIP_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_VALID_ACTIONS = {"ACCEPT", "ABSTAIN_UNSURE", "REJECT_NON_ANIMAL"}
+_REQ_KEYS = {"clip_id", "action", "final_label", "ast_top", "raw_guess_kept", "reason"}
+
+
+def _validate_reply(raw_text: str, evidence: dict[str, Any]) -> tuple[bool, dict[str, Any] | None, str]:
+    txt = raw_text.strip()
+    if txt.startswith("```"):
+        parts = txt.split("\n", 1)
+        txt = parts[1].rsplit("```", 1)[0].strip() if len(parts) > 1 else txt
+    try:
+        obj = json.loads(txt)
+    except Exception as e:
+        return False, None, f"invalid_json:{e}"
+    if not isinstance(obj, dict):
+        return False, None, "not_object"
+    # Normalize minor alias if emitted
+    if "raw_guess_kept" not in obj and "raw_guess" in obj:
+        obj["raw_guess_kept"] = obj.pop("raw_guess")
+    missing = _REQ_KEYS - set(obj.keys())
+    if missing:
+        return False, None, f"missing_keys:{sorted(missing)}"
+    if obj.get("action") not in _VALID_ACTIONS:
+        return False, None, f"bad_action:{obj.get('action')}"
+    if obj.get("clip_id") != evidence.get("clip_id"):
+        return False, None, "clip_id_mismatch"
+    fl = obj.get("final_label")
+    if obj["action"] == "ACCEPT":
+        allowed = {str(evidence.get("label") or "").lower()}
+        allowed.update(str(t.get("label") or "").lower() for t in (evidence.get("ast_top3") or []))
+        if not fl or str(fl).lower() not in allowed:
+            return False, obj, f"ungrounded_label:{fl}"
+    return True, obj, "ok"
 
 # Byte-static system prompt shared across every agent for maximum KV prefix reuse
 SYSTEM_PROMPT = (
@@ -89,6 +122,10 @@ def call_audio_queue(
         if st["status"] in ("done", "error", "cancelled", "expired"):
             return st
         time.sleep(0.08)
+    try:
+        _http_json(f"{audio_url.rstrip('/')}/v1/jobs/{jid}", method="DELETE", headers=hdrs, timeout=5)
+    except Exception:
+        pass
     raise TimeoutError(f"Audio job {jid} timed out after {timeout_s}s")
 
 
@@ -146,10 +183,11 @@ def _wav_to_b64_f32(path: str) -> tuple[str, int]:
     return base64.b64encode(f32).decode("ascii"), sr
 
 
-def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Namespace) -> dict[str, Any]:
+def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Namespace, run_uid: str) -> dict[str, Any]:
     opaque_id = f"clip_{agent_idx + 1:03d}"
+    idem_tag = f"{run_uid}_{opaque_id}"
     caller_id = f"qwen4-agent-{agent_idx:02d}"
-    session_id = f"audio-triage-{agent_idx:02d}-{opaque_id}"
+    session_id = f"audio-triage-{run_uid}-{agent_idx:02d}-{opaque_id}"
     t0 = time.perf_counter()
 
     # Step 1: Call Node A (queued NatureLM + AST organ) — opaque ID prevents label leakage
@@ -158,15 +196,23 @@ def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Names
             raise ValueError(f"Invalid clip_id for --wav-dir: {clip_id!r}")
         wav_path = os.path.join(args.wav_dir, f"{clip_id}.wav")
         pcm_b64, sr = _wav_to_b64_f32(wav_path)
-        job = call_audio_queue(args.audio_url, None, caller_id, pcm_f32_b64=pcm_b64, sample_rate=sr, focus=focus, agent_key=args.agent_key, idem_tag=opaque_id)
+        job = call_audio_queue(args.audio_url, None, caller_id, pcm_f32_b64=pcm_b64, sample_rate=sr, focus=focus, agent_key=args.agent_key, idem_tag=idem_tag)
     else:
-        job = call_audio_queue(args.audio_url, clip_id, caller_id, focus=focus, agent_key=args.agent_key, idem_tag=opaque_id)
+        job = call_audio_queue(args.audio_url, clip_id, caller_id, focus=focus, agent_key=args.agent_key, idem_tag=idem_tag)
+    if job.get("status") != "done":
+        return {
+            "agent": caller_id, "session_id": session_id, "opaque_id": opaque_id, "clip_id": clip_id,
+            "audio_status": job.get("status"), "audio_decision": "error", "audio_label": None,
+            "audio_timing": {}, "qwen_reply": "", "schema_ok": False, "schema_note": f"audio_{job.get('status')}",
+            "parsed": None, "hg4_metrics": {}, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
     res = job.get("result") or {}
     evidence = {
         "clip_id": opaque_id,
         "focus": focus,
         "decision": res.get("decision"),
         "abstain_reason": res.get("abstain_reason"),
+        "id_source": res.get("id_source"),
         "label": res.get("label"),
         "min_prob": (res.get("confidence") or {}).get("min_prob"),
         "raw_guess": res.get("raw_guess"),
@@ -183,6 +229,7 @@ def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Names
     if choices:
         content = (choices[0].get("message") or {}).get("content", "")
     hg4_m = llm.get("hg4_metrics") or {}
+    schema_ok, parsed, schema_note = _validate_reply(content, evidence)
 
     return {
         "agent": caller_id,
@@ -194,6 +241,9 @@ def run_one_agent(agent_idx: int, clip_id: str, focus: str, args: argparse.Names
         "audio_label": evidence["label"],
         "audio_timing": evidence["timing"],
         "qwen_reply": content.strip(),
+        "schema_ok": schema_ok,
+        "schema_note": schema_note,
+        "parsed": parsed,
         "hg4_metrics": {k: hg4_m.get(k) for k in ("slot_id", "prefix_hit", "prefill_ms", "decode_ms", "decode_tok_s", "gen_tokens")},
         "wall_ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
@@ -203,7 +253,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qwen-url", default=os.environ.get("QWEN4_URL", "http://127.0.0.1:8081/v1/chat/completions"))
     ap.add_argument("--audio-url", default=os.environ.get("AUDIO_URL", "http://127.0.0.1:8080"))
-    ap.add_argument("--agent-key", default=os.environ.get("CLOVER_AGENT_KEY", ""))
     ap.add_argument("--clips", default="house_crow,green_treefrog,lazuli_bunting,jazz_music,wind_gust")
     ap.add_argument("--wav-dir", default="")
     ap.add_argument("--focus", default="animals")
@@ -211,21 +260,30 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=260)
     ap.add_argument("--out-json", default="")
     args = ap.parse_args()
+    args.agent_key = os.environ.get("CLOVER_AGENT_KEY", "")
 
+    run_uid = uuid.uuid4().hex[:8]
     clips = [c.strip() for c in args.clips.split(",") if c.strip()]
     t0 = time.perf_counter()
+    rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = [ex.submit(run_one_agent, i, cid, args.focus, args) for i, cid in enumerate(clips)]
-        rows = [f.result() for f in futs]
+        futs = {ex.submit(run_one_agent, i, cid, args.focus, args, run_uid): cid for i, cid in enumerate(clips)}
+        for f, cid in futs.items():
+            try:
+                rows.append(f.result())
+            except Exception as e:
+                rows.append({"agent": "err", "opaque_id": "?", "clip_id": cid, "audio_decision": "error", "audio_label": None, "qwen_reply": "", "schema_ok": False, "schema_note": str(e)[:120], "hg4_metrics": {}, "wall_ms": 0.0})
 
     if args.out_json:
         with open(args.out_json, "w", encoding="utf-8") as f:
-            json.dump({"wall_s": round(time.perf_counter() - t0, 2), "rows": rows}, f, indent=2)
+            json.dump({"run_uid": run_uid, "wall_s": round(time.perf_counter() - t0, 2), "rows": rows}, f, indent=2)
 
-    print(f"\n=== QWEN4 <-> NATURELM BRIDGE ({len(rows)} agents, workers={args.workers}, {time.perf_counter()-t0:.2f}s wall) ===")
+    valid = sum(1 for r in rows if r.get("schema_ok"))
+    print(f"\n=== QWEN4 <-> NATURELM BRIDGE ({len(rows)} agents, schema_ok={valid}/{len(rows)}, workers={args.workers}, {time.perf_counter()-t0:.2f}s wall) ===")
     for r in rows:
-        print(f"[{r['agent']}] {r['opaque_id']} ({r['clip_id']:20s}) | audio={str(r['audio_decision']):10s} label={str(r['audio_label']):22s} | slot={r['hg4_metrics'].get('slot_id')} hit={r['hg4_metrics'].get('prefix_hit')} tok/s={r['hg4_metrics'].get('decode_tok_s')} | wall={r['wall_ms']:6.0f}ms")
-        print(f"   QWEN4: {r['qwen_reply']}")
+        print(f"[{r['agent']}] {r['opaque_id']} ({r['clip_id']:20s}) | audio={str(r['audio_decision']):10s} label={str(r['audio_label']):22s} | schema={r.get('schema_note')} | slot={r['hg4_metrics'].get('slot_id')} hit={r['hg4_metrics'].get('prefix_hit')} tok/s={r['hg4_metrics'].get('decode_tok_s')} | wall={r['wall_ms']:6.0f}ms")
+        if r["qwen_reply"]:
+            print(f"   QWEN4: {r['qwen_reply']}")
 
 
 if __name__ == "__main__":

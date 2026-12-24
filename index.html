@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#faf8f2" />
-  <title>Clover · Live Wildlife Listener</title>
+  <title>Clover Listen · Animals, Babies &amp; Humans</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='8 5 84 93'%3E%3Cdefs%3E%3ClinearGradient id='lf' x1='0.18' y1='0.05' x2='0.8' y2='1'%3E%3Cstop offset='0' stop-color='%23FFF078'/%3E%3Cstop offset='0.55' stop-color='%23F8CF1E'/%3E%3Cstop offset='1' stop-color='%23D89606'/%3E%3C/linearGradient%3E%3Cpath id='cl' d='M50 44C48 35 38 31 38 21C38 12 46 9 50 17C54 9 62 12 62 21C62 31 52 35 50 44Z' fill='url(%23lf)' stroke='%23C68600' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/defs%3E%3Cpath d='M50 48C50 68 50 80 50 95' fill='none' stroke='%23D89606' stroke-width='4.5' stroke-linecap='round'/%3E%3Cuse href='%23cl'/%3E%3Cuse href='%23cl' transform='rotate(72 50 44)'/%3E%3Cuse href='%23cl' transform='rotate(144 50 44)'/%3E%3Cuse href='%23cl' transform='rotate(216 50 44)'/%3E%3Cuse href='%23cl' transform='rotate(288 50 44)'/%3E%3C/svg%3E" />
   <style>
     /* Clover — Minimalist Botanical Light Palette (matches cloverframework.com) */
@@ -43,7 +43,7 @@
       color: var(--ink);
       font-family: var(--sans);
       min-height: 100vh;
-      padding: 18px 14px 48px;
+      padding: 18px 14px calc(48px + env(safe-area-inset-bottom, 0px));
       -webkit-font-smoothing: antialiased;
     }
     .wrap { max-width: 600px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
@@ -247,6 +247,20 @@
     select { background: var(--tint); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font-size: 12px; }
     .check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
     .mini-btn { background: var(--soft); color: var(--ink-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 11px; font-size: 11px; font-weight: 600; cursor: pointer; }
+    summary .chev { display: inline-block; transition: transform 0.15s; }
+    details[open] summary .chev { transform: rotate(180deg); }
+    .banner-err {
+      display: none; background: var(--danger-soft); border: 1px solid var(--danger-line);
+      color: var(--danger); border-radius: 12px; padding: 10px 12px; font-size: 12px; line-height: 1.4;
+    }
+    .banner-err.show { display: block; }
+    .test-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    @media (max-width: 440px) {
+      .score-grid.four { grid-template-columns: repeat(2, 1fr) !important; }
+      .cmp { grid-template-columns: 1fr !important; }
+      .test-btn-row { grid-template-columns: 1fr !important; }
+      .brand h1 { font-size: 18px; }
+    }
     .note {
       background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn);
       border-radius: 12px; padding: 10px 12px; font-size: 11.5px; line-height: 1.45;
@@ -272,8 +286,8 @@
           <use href="#cl" transform="rotate(288 50 44)"/>
         </svg>
         <div>
-          <h1>Clover Wildlife Listener</h1>
-          <p>Live bioacoustics · verified sounds + confidence gate</p>
+          <h1 id="brandTitle">Clover Listen</h1>
+          <p id="brandSub">Animals · verified bioacoustics + confidence gate</p>
         </div>
       </div>
       <div class="pill">
@@ -292,16 +306,17 @@
 
     <!-- LIVE MIC PANE -->
     <div id="livePane" style="display:flex; flex-direction:column; gap:14px;">
+      <div id="errBanner" class="banner-err" role="alert"></div>
       <div id="hero" class="hero">
         <div id="heroTag" class="hero-tag">Ready</div>
         <div class="hero-plain">
           <div id="heroTitle" class="hero-title">Tap Start Listening</div>
           <div id="heroSub" class="hero-sub">
-            Checks your mic every 4s. Filters wind &amp; silence before AI runs, then shows species photo, call type, and caption.
+            Checks your mic every 4s. Filters wind &amp; silence locally before AI runs, then shows species photo, call type, and caption.
           </div>
         </div>
         <div class="hero-media">
-          <img id="heroImg" class="hero-img" alt="" style="display:none;" />
+          <img id="heroImg" class="hero-img" alt="" style="display:none;" onerror="this.style.display='none'" />
           <div class="hero-info">
             <div id="heroSpecies" class="hero-species"></div>
             <div id="heroWiki" class="hero-wiki"></div>
@@ -339,35 +354,34 @@
           <span>0–8 kHz (↑ pitch)</span>
         </div>
         <div id="wasmStatus" style="margin-top:7px; font-size:10.5px; color:var(--subtle); text-align:center;">
-          Edge gate: loading Clover 93 KB WASM…
+          Edge gate: loading 91 KB WASM…
         </div>
       </div>
 
       <div id="modeSteps" class="steps">
-        <div class="step"><b>1. Filter Wind</b><span>0B gate drops flat noise</span></div>
+        <div class="step"><b>1. Filter Wind</b><span>Local DSP drops flat noise</span></div>
         <div class="step"><b>2. Identify</b><span>Species + call type + photo</span></div>
-        <div class="step"><b>3. Save Calls</b><span>Clean .wav dataset only</span></div>
+        <div class="step"><b>3. Honest Gate</b><span>Stays silent when unsure</span></div>
       </div>
 
       <div class="card">
         <div class="feed-head">
           <h2 id="feedTitle">Detected Calls</h2>
-          <div class="feed-actions">
+          <div class="feed-actions" id="animalFeedActions">
             <label class="check" style="font-size:11px; color:var(--muted);">
               <input id="showNoise" type="checkbox" /> Show skipped
             </label>
-            <a href="/dataset.zip">ZIP (<span id="savedCnt">0</span>)</a>
           </div>
         </div>
         <div id="feed" class="feed">
-          <div class="empty">No animal calls detected yet.</div>
+          <div class="empty">No events captured yet.</div>
         </div>
       </div>
 
       <details>
-        <summary><span>Settings &amp; Noise Filter</span><span>▾</span></summary>
+        <summary><span id="settingsTitle">Settings &amp; Noise Filter</span><span class="chev">▾</span></summary>
         <div class="settings-body">
-          <div class="field">
+          <div class="field animal-only">
             <div class="field-row"><span>Detection detail</span></div>
             <select id="modeSel">
               <option value="full" selected>Full: Species + Photo + Call Type + Caption</option>
@@ -383,36 +397,34 @@
             </select>
           </div>
           <div class="field">
-            <div class="field-row"><span>Mic boost (distant calls)</span><b id="gainVal">3.0×</b></div>
-            <input id="gain" type="range" min="1" max="8" step="0.5" value="3" />
+            <div class="field-row"><span>Mic boost (distant sounds)</span><b id="gainVal">1.5×</b></div>
+            <input id="gain" type="range" min="1" max="6" step="0.5" value="1.5" />
           </div>
-          <div class="field">
+          <div class="field animal-only">
             <div class="field-row"><span>Noise gate sensitivity (min SNR)</span><b id="snrGateVal">+6 dB</b></div>
             <input id="minSnr" type="range" min="3" max="18" step="1" value="6" />
           </div>
-          <div class="field">
+          <div class="field animal-only">
             <div class="field-row"><span>Min weakest-token score (stay silent below)</span><b id="confGateVal">80%</b></div>
             <input id="minConf" type="range" min="30" max="95" step="5" value="80" />
           </div>
-          <div class="field">
+          <div class="field animal-only">
             <div class="field-row"><span>Wind rejection (min peak ratio)</span><b id="pkGateVal">1500×</b></div>
             <input id="minPk" type="range" min="300" max="10000" step="100" value="1500" />
           </div>
-          <label class="check"><input id="hpFilter" type="checkbox" /> Cut low wind rumble (&lt; 400 Hz — leave OFF for frogs/owls)</label>
-          <label class="check"><input id="saveActive" type="checkbox" /> Auto-save detected calls to server ZIP (off by default)</label>
-          <label class="check"><input id="forceAll" type="checkbox" /> Bypass wind filter (debug mode)</label>
+          <label class="check animal-only"><input id="hpFilter" type="checkbox" /> Cut low wind rumble (&lt; 400 Hz — leave OFF for frogs/owls)</label>
           <div class="field-row">
-            <button id="btnReset" class="mini-btn" type="button">Recalibrate wind floor</button>
+            <button id="btnReset" class="mini-btn" type="button">Recalibrate noise floor</button>
             <span style="font-size:11px; color:var(--subtle);">Last 40 events</span>
           </div>
         </div>
       </details>
 
-      <div class="note">
-        <b>On-demand GPU demo:</b> <code>listen.cloverframework.com</code> is only live when a GPU session is running. Anyone can self-host this on their own 24&nbsp;GB GPU from <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.
+      <div class="note" style="background:var(--accent-tint); border-color:var(--accent-line); color:var(--ink-2);">
+        <b>Privacy:</b> Mic audio is analyzed in memory for this request and immediately discarded — nothing is recorded or saved by the server.
       </div>
       <div id="modeNote" class="note">
-        <b>Animals mode:</b> Uses <b>0B wind gate + NatureLM-audio + 80% weakest-token gate</b> — never hijacked as &ldquo;baby&rdquo; or &ldquo;imitation&rdquo;. Switch to <b>Babies</b> or <b>Humans</b> above for dedicated 15&nbsp;ms AudioSet-527 tracking.
+        <b>Animals mode:</b> Uses local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. On-demand GPU demo; self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.
       </div>
     </div>
 
@@ -432,16 +444,17 @@
           <button class="chip" type="button" data-taxon="india">India</button>
         </div>
         <button id="btnWebRand" class="cta" type="button">🎲 Fetch &amp; Test Any Random Wild Sound</button>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+        <div class="test-btn-row">
           <label class="cta secondary" style="padding:10px; font-size:12.5px; cursor:pointer; margin:0;">
             📁 Upload Any Audio
             <input id="uploadFile" type="file" accept="audio/*" style="display:none;" />
           </label>
           <button id="btnRunAll" class="cta secondary" style="padding:10px; font-size:12.5px;" type="button">Run 13-Clip Benchmark</button>
         </div>
+        <div id="testErr" class="banner-err" style="margin-top:8px;" role="alert"></div>
       </div>
 
-      <div class="score-grid" style="grid-template-columns: repeat(4, 1fr);">
+      <div class="score-grid four" style="grid-template-columns: repeat(4, 1fr);">
         <div class="score-box"><b id="scTotal">0</b><span>Tested</span></div>
         <div class="score-box"><b id="scOk" style="color:var(--accent);">0</b><span>Right / Blocked</span></div>
         <div class="score-box"><b id="scUnsure" style="color:var(--warn);">0</b><span>Unsure</span></div>
@@ -453,17 +466,17 @@
           <span id="trCat" style="font-size:11px; color:var(--muted); font-weight:700; text-transform:uppercase;">—</span>
           <span id="trVerdict" class="verdict">—</span>
         </div>
-        <audio id="trAudio" controls playsinline></audio>
+        <audio id="trAudio" controls preload="metadata" playsinline></audio>
         <div class="cmp">
           <div class="cmp-box">
             <label>Real Ground Truth</label>
-            <img id="trTruthImg" class="cmp-img" style="display:none;" alt="" />
+            <img id="trTruthImg" class="cmp-img" style="display:none;" alt="" onerror="this.style.display='none'" />
             <strong id="trTruth">—</strong>
             <div id="trSource" style="font-size:10.5px; color:var(--muted); margin-top:4px; line-height:1.35;"></div>
           </div>
           <div class="cmp-box">
-            <label>NatureLM Prediction</label>
-            <img id="trImg" class="cmp-img" style="display:none;" alt="" />
+            <label id="trPredLbl">Prediction</label>
+            <img id="trImg" class="cmp-img" style="display:none;" alt="" onerror="this.style.display='none'" />
             <strong id="trPred">—</strong>
             <div id="trCallPill" style="margin-top:5px;"></div>
             <div id="trCaption" style="font-size:11.5px; color:var(--ink-2); margin-top:4px; line-height:1.35;"></div>
@@ -473,7 +486,7 @@
       </div>
 
       <details>
-        <summary><span>Offline Quick Suite (13 curated + mixed + noise clips)</span><span>▾</span></summary>
+        <summary><span>Offline Quick Suite (13 curated + mixed + noise clips)</span><span class="chev">▾</span></summary>
         <div class="settings-body">
           <div id="clipList" class="clip-list"><div class="empty">Loading curated clips…</div></div>
         </div>
@@ -744,7 +757,7 @@
           return `<div class="row animal"><div class="row-top"><span class="who">${esc(d.ast && d.ast.label ? d.ast.label : d.caption)}</span><span>${d.ts} · ${d.ast ? Math.round(d.ast.ast_ms) : 0}ms</span></div><div style="font-size:11.5px; color:var(--muted);">${tags || esc(d.caption)}</div></div>`;
         }
         if (d.detected) {
-          const thumb = (d.wiki && safeHttps(d.wiki.image)) ? `<img class="row-thumb" src="${esc(d.wiki.image)}" alt="" />` : '';
+          const thumb = (d.wiki && safeHttps(d.wiki.image)) ? `<img class="row-thumb" src="${esc(d.wiki.image)}" alt="" onerror="this.style.display='none'" />` : '';
           const badge = d.call_type_label ? `<span class="${ctClass(d.call_type_key)}" style="margin-top:0; padding:1px 7px; font-size:10px;">${esc(d.call_type_label)}</span>` : '';
           const desc = (d.caption && d.caption !== d.species) ? `<div style="font-size:12px; color:var(--ink-2); margin-top:3px;">${esc(d.caption)}</div>` : '';
           return `<div class="row animal"><div class="row-animal-flex">${thumb}<div style="flex:1; min-width:0;">
@@ -772,14 +785,13 @@
         el.textContent = `Clover WASM edge gate ready · ${(bytes.byteLength/1024).toFixed(0)} KB · loaded in ${ms} ms`;
       } catch (e) {
         cloverWasm = null;
-        el.textContent = 'Edge gate: server-side 0B mode (WASM unavailable)';
+        el.textContent = 'Edge gate: server-side DSP active (WASM unavailable)';
       }
     }
 
     function runCloverWasmEdge(f32_16k) {
       if (!cloverWasm) return null;
       const t0 = performance.now();
-      // Feed last 1024 samples into Clover's 16 kHz audio ring buffer & step Cycle 50 gate
       const audPtr = cloverWasm.clover_3d_get_audio_in();
       const memF32 = new Float32Array(cloverWasm.memory.buffer, audPtr, 1024);
       const tail = f32_16k.length >= 1024 ? f32_16k.subarray(f32_16k.length - 1024) : f32_16k;
@@ -788,66 +800,86 @@
       cloverWasm.clover_3d_step_frame(cloverWasmFrame++, 16000.0);
       const posePtr = cloverWasm.clover_3d_get_cam_pose();
       const pose = new Float32Array(cloverWasm.memory.buffer, posePtr, 8);
-      const rms = pose[5], estHz = pose[6], gate19 = pose[7];
+      const rms = pose[5], estHz = pose[6];
       const ms = performance.now() - t0;
       document.getElementById('wasmStatus').textContent =
-        `Clover WASM edge: ${ms.toFixed(2)} ms · rms=${rms.toFixed(3)} · est=${Math.round(estHz)} Hz · gate19=0x${(gate19>>>0).toString(16)}`;
-      return { rms, estHz, gate19, ms };
+        `Clover WASM edge: active · ${ms.toFixed(2)} ms · est ~${Math.round(estHz)} Hz`;
+      return { rms, estHz, ms };
     }
 
     initCloverWasm();
+    let activeAbort = null;
+
+    function showErr(id, msg) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (msg) { el.textContent = msg; el.classList.add('show'); }
+      else { el.textContent = ''; el.classList.remove('show'); }
+    }
 
     async function sendChunk(f32_16k) {
       if (inFlight) return;
       const edge = runCloverWasmEdge(f32_16k);
-      // Fast client-side silence skip (zero network upload, zero GPU queue load!)
+      // Conservative silence skip (~-54 dB peak) so distant calls and soft whispers still pass!
       let peakAbs = 0;
       for (let i = 0; i < f32_16k.length; i++) { const a = Math.abs(f32_16k[i]); if (a > peakAbs) peakAbs = a; }
-      if (edge && peakAbs < 0.008 && edge.rms < 0.005) {
+      if (edge && peakAbs < 0.002 && edge.rms < 0.0015) {
         if (running) setStatus('Listening', 'listen');
         return;
       }
       inFlight = true;
       const reqFocus = activeFocus;
       const reqGen = focusGen;
+      activeAbort = new AbortController();
       setStatus('Checking…', 'busy');
+      showErr('errBanner', '');
       try {
         const res = await fetch('/analyze', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
+          signal: activeAbort.signal,
           body: JSON.stringify({
             focus: reqFocus,
             session_id: sessionId,
             pcm_f32_b64: f32ToB64(f32_16k), sample_rate: 16000,
             mode: document.getElementById('modeSel').value,
-            force: false,
-            save_active: document.getElementById('saveActive').checked,
+            save_active: false,
             thresh_db: -42.0, min_snr_db: Number(document.getElementById('minSnr').value),
             min_tonality: 0.94, min_peak_ratio: Number(document.getElementById('minPk').value),
             min_conf: Number(document.getElementById('minConf').value) / 100.0,
           }),
         });
-        if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+        if (!res.ok) {
+          const msg = res.status === 429 ? 'Server busy — retrying next window.' : (res.status === 409 ? 'Superseded by newer frame.' : `Server returned HTTP ${res.status}`);
+          throw new Error(msg);
+        }
         const d = await res.json();
-        // Drop stale response if user switched tabs while request was in flight!
         if (reqGen !== focusGen || reqFocus !== activeFocus || (d.focus && d.focus !== activeFocus)) {
           inFlight = false;
           if (running) setStatus('Listening', 'listen');
           return;
         }
         updateMeters(d.dsp);
-        if (typeof d.saved_clips === 'number') document.getElementById('savedCnt').textContent = d.saved_clips;
         history.unshift(d);
         if (history.length > 40) history.pop();
         renderFeed();
         if (reqFocus === 'babies') {
           const isPlay = d.ast && (d.ast.category === 'Playful / Baby Laugh' || d.ast.category === 'General Laughter');
           const isCry = d.ast && d.ast.category === 'Crying / Distress';
-          setHero(isPlay ? 'found' : (isCry ? 'noise' : ''), `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
+          setHero(isPlay ? 'found' : '', `Babies · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', isCry ? 'Possible distress cue — always check on the baby directly.' : 'Separate raw AudioSet-527 cue scores (never mind-reading).', d.ast);
+          if (isCry) document.getElementById('hero').style.borderColor = 'var(--danger-line)';
+          else document.getElementById('hero').style.borderColor = '';
         } else if (reqFocus === 'humans') {
-          setHero('', `Humans · ${d.ts}`, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'AudioSet-527 + Whisper (90+ langs) + gated vocal tone + 0B pitch/rhythm.', d.ast, d.prosody, d.speech, d.emotion);
+          const hasNewSpeech = d.speech && d.speech.status === 'ok';
+          const reuseLast = !hasNewSpeech && Boolean(window._lastHumanSpeech);
+          const prevSp = reuseLast ? window._lastHumanSpeech : d.speech;
+          if (hasNewSpeech) window._lastHumanSpeech = d.speech;
+          const hTag = reuseLast ? `Humans · ${d.ts} (last heard)` : `Humans · ${d.ts}`;
+          setHero('', hTag, d.ast && d.ast.label ? d.ast.label : 'Quiet / listening', 'AudioSet-527 + Whisper (90+ langs) + gated vocal tone + DSP pitch/rhythm.', d.ast, d.prosody, prevSp, d.emotion);
         } else if (d.detected) {
+          document.getElementById('hero').style.borderColor = '';
           setHeroAnimal(d);
         } else {
+          document.getElementById('hero').style.borderColor = '';
           const astCat = d.ast && d.ast.category;
           if (astCat === 'non_animal') {
             setHero('noise', `Non-animal · ${d.ts}`, d.ast.label || d.caption, 'Skipped wildlife model', d.ast);
@@ -856,33 +888,55 @@
           }
         }
       } catch (e) {
-        if (reqFocus === activeFocus) setHero('noise', 'Connection issue', 'Could not reach server', String(e));
+        if (e.name !== 'AbortError' && reqFocus === activeFocus) {
+          showErr('errBanner', String(e.message || e));
+        }
       }
+      activeAbort = null;
       inFlight = false;
       if (running) setStatus('Listening', 'listen');
     }
 
     async function start() {
+      showErr('errBanner', '');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showErr('errBanner', 'Microphone access requires HTTPS in a supported browser.');
+        return;
+      }
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
       } catch (e) {
-        alert('Microphone blocked. Open this page over HTTPS and allow microphone access.\n' + e);
+        showErr('errBanner', 'Microphone blocked. Allow microphone permission in your browser settings and try again.');
         return;
       }
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === 'suspended') await audioCtx.resume();
-      const src = audioCtx.createMediaStreamSource(stream);
-      hpNode = audioCtx.createBiquadFilter(); hpNode.type = 'highpass';
-      hpNode.frequency.value = document.getElementById('hpFilter').checked ? 400 : 20;
-      gainNode = audioCtx.createGain(); gainNode.gain.value = Number(document.getElementById('gain').value);
-      analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
-      workNode = audioCtx.createScriptProcessor(4096, 1, 1);
-      const zeroGain = audioCtx.createGain(); zeroGain.gain.value = 0.0;
-      src.connect(hpNode); hpNode.connect(gainNode); gainNode.connect(analyser);
-      analyser.connect(workNode); workNode.connect(zeroGain); zeroGain.connect(audioCtx.destination);
+      try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        audioCtx.onstatechange = () => {
+          if (running && audioCtx && (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) {
+            audioCtx.resume().catch(() => {});
+          }
+        };
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        const tracks = stream.getAudioTracks();
+        if (tracks.length) tracks[0].onended = () => { if (running) stop(); };
+        const src = audioCtx.createMediaStreamSource(stream);
+        hpNode = audioCtx.createBiquadFilter(); hpNode.type = 'highpass';
+        hpNode.frequency.value = document.getElementById('hpFilter').checked ? 400 : 20;
+        gainNode = audioCtx.createGain(); gainNode.gain.value = Number(document.getElementById('gain').value);
+        analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
+        workNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        const zeroGain = audioCtx.createGain(); zeroGain.gain.value = 0.0;
+        src.connect(hpNode); hpNode.connect(gainNode); gainNode.connect(analyser);
+        analyser.connect(workNode); workNode.connect(zeroGain); zeroGain.connect(audioCtx.destination);
+      } catch (e) {
+        if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+        if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+        showErr('errBanner', 'Could not start audio processing: ' + String(e.message || e));
+        return;
+      }
       pcmBuf = [];
       workNode.onaudioprocess = ev => {
-        if (!running) return;
+        if (!running || !audioCtx) return;
         pcmBuf.push(downsample16k(ev.inputBuffer.getChannelData(0), audioCtx.sampleRate));
         const total = pcmBuf.reduce((a, b) => a + b.length, 0);
         const target = Number(document.getElementById('chunkSec').value) * 16000;
@@ -904,10 +958,11 @@
     }
     function stop() {
       running = false;
+      if (activeAbort) { try { activeAbort.abort(); } catch {} activeAbort = null; }
       if (rafId) cancelAnimationFrame(rafId);
       if (workNode) { workNode.disconnect(); workNode = null; }
       if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-      if (audioCtx) { audioCtx.close(); audioCtx = null; }
+      if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
       document.getElementById('btnToggle').classList.remove('stop');
       document.getElementById('btnIcon').textContent = '●';
       document.getElementById('btnLabel').textContent = 'Start Listening';
@@ -923,14 +978,29 @@
     document.getElementById('minConf').addEventListener('input', e => document.getElementById('confGateVal').textContent = `${e.target.value}%`);
     document.getElementById('hpFilter').addEventListener('change', e => { if (hpNode) hpNode.frequency.value = e.target.checked ? 400 : 20; });
     document.getElementById('btnReset').addEventListener('click', async () => {
-      await fetch('/reset_callers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId }) });
-      setHero('', 'Recalibrated', 'Wind floor reset', 'Next chunk will re-measure your ambient noise level.');
+      showErr('errBanner', '');
+      try {
+        const r = await fetch('/reset_callers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId }) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        setHero('', 'Recalibrated', 'Noise floor reset', 'Next chunk will re-measure your ambient noise level.');
+      } catch (e) {
+        showErr('errBanner', 'Could not reset noise floor: ' + String(e.message || e));
+      }
     });
 
-    fetch('/health').then(r => r.json()).then(h => {
-      if (typeof h.saved_clips === 'number') document.getElementById('savedCnt').textContent = h.saved_clips;
-      setStatus(h.model_loaded ? 'Ready' : 'Loading…', h.model_loaded ? 'ready' : 'busy');
-    }).catch(() => setStatus('Offline', 'err'));
+    async function pollHealth() {
+      try {
+        const r = await fetch('/health');
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const h = await r.json();
+        setStatus(h.model_loaded ? 'Ready' : 'Loading…', h.model_loaded ? 'ready' : 'busy');
+        if (!h.model_loaded) setTimeout(pollHealth, 4000);
+      } catch {
+        setStatus('Offline', 'err');
+        setTimeout(pollHealth, 10000);
+      }
+    }
+    pollHealth();
 
     // --- TEST LAB (1.3M+ Live iNaturalist + Upload + 13-Clip Quick Suite) ---
     let testSamples = [], selectedTaxon = 'any', scTotal = 0, scOk = 0, scUnsure = 0, scBad = 0;
@@ -942,16 +1012,27 @@
       });
       document.getElementById('livePane').classList.toggle('hidden', isTest);
       document.getElementById('testPane').classList.toggle('hidden', !isTest);
+      const bSub = document.getElementById('brandSub');
       if (isTest) {
+        if (running) stop(); // Prevent mic feedback while playing test clips!
+        bSub.textContent = 'Test Lab · live iNaturalist + 13-clip suite';
         if (!testSamples.length) loadTestSamples();
         return;
       }
       if (which !== activeFocus) {
         activeFocus = which;
         focusGen++;
+        window._lastHumanSpeech = null;
         history.length = 0;
         renderFeed();
       }
+      // Show/hide wildlife-only settings and feed controls cleanly per tab
+      const isAnimal = which === 'animals';
+      document.querySelectorAll('.animal-only').forEach(el => el.classList.toggle('hidden', !isAnimal));
+      document.getElementById('animalFeedActions').classList.toggle('hidden', !isAnimal);
+      document.getElementById('settingsTitle').textContent = isAnimal ? 'Settings & Noise Filter' : 'Mic Settings';
+      document.getElementById('hero').style.borderColor = '';
+
       const ctaLabel = running ? 'Listening live…' : 'Tap Start Listening';
       const noteEl = document.getElementById('modeNote');
       const stepsEl = document.getElementById('modeSteps');
@@ -959,23 +1040,26 @@
       const m1 = document.getElementById('meter1Lbl');
       const m2 = document.getElementById('meter2Lbl');
       if (which === 'babies') {
+        bSub.textContent = 'Babies · separate raw sound cues';
         m1.textContent = 'Level vs Room'; m2.textContent = 'Clarity';
         feedTitle.textContent = 'Recent Baby Cues';
-        stepsEl.innerHTML = `<div class="step"><b>1. Edge Gate</b><span>93 KB WASM skips silence</span></div><div class="step"><b>2. AudioSet-527</b><span>15 ms cry vs playful cues</span></div><div class="step"><b>3. Honest View</b><span>Raw scores, never mind-reading</span></div>`;
-        setHero('', running ? 'Babies · Listening' : 'Babies Mode Ready', ctaLabel, 'Tracks Playful / Babbling, Crying / Distress, Breath, and Speech separately (15 ms AudioSet-527 — never runs bird models).');
+        stepsEl.innerHTML = `<div class="step"><b>1. Edge Gate</b><span>91 KB WASM skips silence</span></div><div class="step"><b>2. AudioSet-527</b><span>Cry vs playful scores</span></div><div class="step"><b>3. Honest View</b><span>Raw cues, never diagnosis</span></div>`;
+        setHero('', running ? 'Babies · Listening' : 'Ready', ctaLabel, 'Tracks Playful / Babbling, Crying / Distress, Breath, and Speech separately (never runs wildlife models).');
         noteEl.innerHTML = '<b>Babies mode (honest assistive view):</b> Shows separate raw scores for playful sounds vs crying — <b>not</b> medical diagnosis and <b>not</b> 5-word Dunstan myths. Always check on the baby directly.';
       } else if (which === 'humans') {
+        bSub.textContent = 'Humans · speech, pitch & gated tone';
         m1.textContent = 'Level vs Room'; m2.textContent = 'Clarity';
         feedTitle.textContent = 'Recent Human Cues';
-        stepsEl.innerHTML = `<div class="step"><b>1. Edge + Tags</b><span>WASM gate + AudioSet-527</span></div><div class="step"><b>2. Speech</b><span>Whisper Tamil / English / 90+</span></div><div class="step"><b>3. Pitch &amp; Tone</b><span>0B F0 + gated tone cues</span></div>`;
-        setHero('', running ? 'Humans · Listening' : 'Humans Mode Ready', ctaLabel, 'Measures voice pitch & rhythm (0B), detects language & transcript (Whisper), and shows honest tone cues only on clear speech.');
-        noteEl.innerHTML = '<b>Humans mode:</b> Whisper &amp; vocal tone run only when clear speech is detected (never on wind, babies, or animals). Tone scores come from acted adult speech and say <b>Uncertain</b> when scores are close.';
+        stepsEl.innerHTML = `<div class="step"><b>1. Edge + Tags</b><span>WASM gate + AudioSet-527</span></div><div class="step"><b>2. Speech</b><span>Whisper Tamil / English / 90+</span></div><div class="step"><b>3. Pitch &amp; Tone</b><span>DSP F0 + gated tone cues</span></div>`;
+        setHero('', running ? 'Humans · Listening' : 'Ready', ctaLabel, 'Measures voice pitch & rhythm, detects language & transcript (Whisper), and shows honest tone cues only on clear speech.');
+        noteEl.innerHTML = '<b>Humans mode:</b> Whisper &amp; vocal tone run only when clear adult speech is detected (never on wind, babies, or animals). Tone scores come from acted adult speech and say <b>Uncertain</b> when scores are close.';
       } else {
+        bSub.textContent = 'Animals · verified bioacoustics + confidence gate';
         m1.textContent = 'Sound vs Wind'; m2.textContent = 'Peak vs Noise';
         feedTitle.textContent = 'Detected Calls';
-        stepsEl.innerHTML = `<div class="step"><b>1. Filter Wind</b><span>0B gate drops flat noise</span></div><div class="step"><b>2. Identify</b><span>Species + call type + photo</span></div><div class="step"><b>3. Save Calls</b><span>Clean .wav dataset only</span></div>`;
-        setHero('', running ? 'Animals · Listening' : 'Animals Mode Ready', ctaLabel, 'Checks your mic every 4s. Filters wind & silence before NatureLM-audio runs, then shows species photo, call type, and caption.');
-        noteEl.innerHTML = '<b>Animals mode:</b> Uses <b>0B wind gate + NatureLM-audio + 80% weakest-token gate</b> — never hijacked as &ldquo;baby&rdquo; or &ldquo;imitation&rdquo;. Switch to <b>Babies</b> or <b>Humans</b> above for dedicated 15&nbsp;ms AudioSet-527 tracking.';
+        stepsEl.innerHTML = `<div class="step"><b>1. Filter Wind</b><span>Local DSP drops flat noise</span></div><div class="step"><b>2. Identify</b><span>Species + call type + photo</span></div><div class="step"><b>3. Honest Gate</b><span>Stays silent when unsure</span></div>`;
+        setHero('', running ? 'Animals · Listening' : 'Ready', ctaLabel, 'Checks your mic every 4s. Filters wind & silence locally before AI runs, then shows species photo, call type, and caption.');
+        noteEl.innerHTML = '<b>Animals mode:</b> Uses local DSP wind gate + AudioSet-527 + NatureLM-audio (80% weakest-token gate) — stays silent when unsure. On-demand GPU demo; self-host at <a href="https://github.com/santhoshsathish94/clover-listen" target="_blank" rel="noopener" style="color:inherit; font-weight:700;">github.com/santhoshsathish94/clover-listen ↗</a>.';
       }
     }
     document.getElementById('tabAnimals').addEventListener('click', () => switchTab('animals'));
@@ -993,7 +1077,9 @@
 
     async function loadTestSamples() {
       try {
-        const d = await (await fetch('/api/test_samples')).json();
+        const r = await fetch('/api/test_samples');
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d = await r.json();
         testSamples = d.samples || [];
         document.getElementById('clipList').innerHTML = testSamples.map(s => `
           <button class="clip-btn" type="button" data-id="${esc(s.id)}">
@@ -1050,21 +1136,25 @@
 
       const pImg = document.getElementById('trImg');
       if (d.detected && d.wiki && safeHttps(d.wiki.image)) { pImg.src = d.wiki.image; pImg.style.display = 'block'; } else { pImg.style.display = 'none'; }
-      const pct = (d.confidence && d.confidence.min_prob) ? ` · score ${Math.round(d.confidence.min_prob * 100)}%` : '';
+      const isAstFallback = d.id_source === 'audioset_fallback';
+      document.getElementById('trPredLbl').textContent = isAstFallback ? 'AudioSet Broad ID' : (d.detected ? 'NatureLM Prediction' : 'Result');
+      const pct = (!isAstFallback && d.confidence && d.confidence.min_prob) ? ` · score ${Math.round(d.confidence.min_prob * 100)}%` : '';
       const astStr = (d.ast && d.ast.tags && d.ast.tags.length)
         ? ' · AST: ' + d.ast.tags.slice(0, 3).map(t => `${t.label} ${Math.round(t.prob*100)}%`).join(', ')
         : '';
-      document.getElementById('trPred').textContent = d.detected ? (d.species || 'Detected')
+      const predTxt = d.detected ? (d.species || 'Detected')
         : (d.ast && d.ast.category === 'non_animal')
           ? d.ast.label
           : (d.low_conf ? 'Stayed silent (unsure)' : 'Ignored (wind/noise)');
+      document.getElementById('trPred').textContent = predTxt;
       document.getElementById('trCallPill').innerHTML = (d.detected && d.call_type_label)
         ? `<span class="${ctClass(d.call_type_key)}" style="margin-top:0; padding:2px 8px; font-size:10px;">${esc(d.call_type_label)}${pct}</span>` : '';
-      document.getElementById('trCaption').textContent = d.caption || '';
+      document.getElementById('trCaption').textContent = (d.caption && d.caption !== predTxt) ? d.caption : '';
       document.getElementById('trMeta').textContent = `${Math.round(d.dsp.peak_hz)} Hz · ${Math.round(d.dsp.peak_ratio)}× · ${d.infer_ms ? (d.infer_ms/1000).toFixed(2)+'s GPU' : '0 ms NatureLM'}${astStr}`;
     }
 
     async function runEndpoint(url, payload, autoplay) {
+      showErr('testErr', '');
       setStatus('Testing…', 'busy');
       const btn = document.getElementById('btnWebRand');
       const oldTxt = btn.textContent;
@@ -1072,10 +1162,14 @@
       try {
         payload.min_conf = Number(document.getElementById('minConf').value) / 100.0;
         const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-        if (!r.ok) throw new Error(await r.text());
+        if (!r.ok) {
+          let m = `HTTP ${r.status}`;
+          try { const j = await r.json(); if (j.detail) m = String(j.detail); } catch {}
+          throw new Error(m);
+        }
         showResult(await r.json(), autoplay);
       } catch (e) {
-        alert('Test error: ' + e.message);
+        showErr('testErr', 'Test failed: ' + String(e.message || e));
       }
       btn.disabled = false; btn.textContent = oldTxt;
       setStatus('Ready', 'ready');
@@ -1084,24 +1178,44 @@
     document.getElementById('btnWebRand').addEventListener('click', () => runEndpoint('/api/test_random_web', { taxon: selectedTaxon }, true));
     document.getElementById('uploadFile').addEventListener('change', async e => {
       const f = e.target.files[0]; if (!f) return;
+      showErr('testErr', '');
       setStatus('Uploading…', 'busy');
       try {
         const fd = new FormData();
         fd.append('file', f);
         fd.append('min_conf', String(Number(document.getElementById('minConf').value) / 100.0));
         const r = await fetch('/api/test_upload', { method: 'POST', body: fd });
-        if (!r.ok) throw new Error(await r.text());
+        if (!r.ok) {
+          let m = `HTTP ${r.status}`;
+          try { const j = await r.json(); if (j.detail) m = String(j.detail); } catch {}
+          throw new Error(m);
+        }
         showResult(await r.json(), true);
       } catch (err) {
-        alert('Upload error: ' + err.message);
+        showErr('testErr', 'Upload failed: ' + String(err.message || err));
       }
       e.target.value = '';
       setStatus('Ready', 'ready');
     });
+    let benchRunning = false;
     document.getElementById('btnRunAll').addEventListener('click', async () => {
-      if (!testSamples.length) await loadTestSamples();
-      scTotal = scOk = scUnsure = scBad = 0;
-      for (const s of testSamples) await runEndpoint('/api/test_run', { id: s.id }, false);
+      if (benchRunning) return;
+      benchRunning = true;
+      const b = document.getElementById('btnRunAll');
+      const old = b.textContent;
+      b.disabled = true;
+      try {
+        if (!testSamples.length) await loadTestSamples();
+        scTotal = scOk = scUnsure = scBad = 0;
+        for (let i = 0; i < testSamples.length; i++) {
+          b.textContent = `Running ${i + 1}/${testSamples.length}…`;
+          await runEndpoint('/api/test_run', { id: testSamples[i].id }, false);
+        }
+      } finally {
+        b.textContent = old;
+        b.disabled = false;
+        benchRunning = false;
+      }
     });
   </script>
 </body>
